@@ -76,6 +76,7 @@ import author_studio
 import open_house
 import traffic
 import site_insights
+import board_feed
 import work_line
 import ai_credits
 from cover_template_engine import COVER_TEMPLATES, render_cover_template, list_cover_templates
@@ -6890,6 +6891,16 @@ async def start_file_retention():
     if client is None:
         return
     task = asyncio.create_task(_file_retention_loop())
+    _BG_TASKS.add(task)
+    task.add_done_callback(_BG_TASKS.discard)
+
+
+# Live numbers for the owner's progress board (owner, 2026-11-29): one counts-only log line every 2 minutes.
+@app.on_event("startup")
+async def start_board_feed():
+    if client is None:
+        return
+    task = asyncio.create_task(board_feed.run_forever(db, admin_email=ADMIN_EMAIL or ""))
     _BG_TASKS.add(task)
     task.add_done_callback(_BG_TASKS.discard)
 
