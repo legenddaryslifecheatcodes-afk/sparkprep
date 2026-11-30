@@ -795,6 +795,63 @@ async def me(user: dict = Depends(get_current_user)):
     return {"user": enrich_user(user)}
 
 
+# ---- Owner's one-time "set your password" link (owner's OK, 2026-11-29/30) ----
+# SparkPrep sends no email, so there is no "forgot password" mail. When the owner is locked out, a one-time link is
+# armed from Render's settings instead: OWNER_RESET_TOKEN_SHA256 holds only the SHA-256 of a random token (the token
+# itself is never stored here), OWNER_RESET_EXPIRES the time it stops working (ISO 8601). The link
+# /reset-password?t=<token> lets whoever holds it type a new password for the ADMIN_EMAIL account only, once.
+# Nothing else can be reset this way, and with the two settings empty the route does nothing.
+class OwnerResetIn(BaseModel):
+    token: str = Field(min_length=20, max_length=200)
+    password: str = Field(min_length=8, max_length=200)
+
+
+def _owner_reset_armed() -> tuple:
+    want = (os.environ.get("OWNER_RESET_TOKEN_SHA256") or "").strip().lower()
+    raw_exp = (os.environ.get("OWNER_RESET_EXPIRES") or "").strip()
+    try:
+        exp = datetime.fromisoformat(raw_exp.replace("Z", "+00:00")) if raw_exp else None
+        if exp is not None and exp.tzinfo is None:
+            exp = exp.replace(tzinfo=timezone.utc)
+    except ValueError:
+        exp = None
+    return want, exp
+
+
+@api_router.post("/auth/owner-reset")
+async def owner_reset(payload: OwnerResetIn, response: Response):
+    import hashlib
+    import hmac
+    dead = "This reset link isn't working. Ask for a fresh one."
+    want, exp = _owner_reset_armed()
+    if not ADMIN_EMAIL or len(want) != 64 or exp is None:
+        raise HTTPException(400, dead)
+    got = hashlib.sha256(payload.token.strip().encode("utf-8")).hexdigest()
+    if not hmac.compare_digest(got, want):
+        raise HTTPException(400, dead)
+    if datetime.now(timezone.utc) > exp:
+        raise HTTPException(400, "This reset link has expired. Ask for a fresh one.")
+    if await db.owner_resets.find_one({"hash": want}):
+        raise HTTPException(400, "This reset link was already used. Ask for a fresh one.")
+    user = await db.users.find_one({"email": ADMIN_EMAIL})
+    if not user:
+        raise HTTPException(400, dead)
+    await db.owner_resets.insert_one({"hash": want, "used_at": datetime.now(timezone.utc).isoformat()})
+    await db.users.update_one({"_id": user["_id"]}, {"$set": {
+        "password_hash": hash_password(payload.password),
+        "password_reset_at": datetime.now(timezone.utc).isoformat()}})
+    if await db.login_guard.find_one({"email": ADMIN_EMAIL}):
+        await db.login_guard.update_one({"email": ADMIN_EMAIL}, {"$set": {"fails": []}})
+    logger.info("Owner password reset by one-time link")
+    uid = str(user["_id"])
+    token = create_access_token(uid, ADMIN_EMAIL)
+    set_auth_cookie(response, token)
+    user["id"] = uid
+    user.pop("_id", None)
+    user.pop("password_hash", None)
+    return {"user": enrich_user(user), "token": token}
+
+
 # ---- Open House (see open_house.py) ----
 GUEST_EMAIL_DOMAIN = "guest.sparkprep.invalid"
 GUEST_MAX_PER_IP = 10            # guest accounts one address can start per hour -- stops a script filling the database
@@ -6564,6 +6621,30 @@ async def admin_rebaseline_book(payload: RebaselineIn, _: dict = Depends(require
     await db.book_credits.update_one({"credit_id": active["credit_id"]}, {"$set": {"fingerprint": None}})
     await db.book_flags.update_many({"project_id": payload.project_id}, {"$set": {"reviewed": True}})
     return {"ok": True}
+
+
+# New sign-ups for the owner's stats page (owner's ask 2026-11-30: send each new author a personal welcome note).
+# Owner only. Lists real accounts made in the range (guests and the owner's own account left out) with what each did.
+@api_router.get("/admin/signups")
+async def admin_signups(days: int = 30, _: dict = Depends(require_admin)):
+    days = max(1, min(int(days or 30), 365))
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    rows = []
+    async for u in db.users.find({}):
+        email = str(u.get("email") or "")
+        made = str(u.get("created_at") or "")
+        if u.get("is_guest") or not email or made < since or (ADMIN_EMAIL and email.lower() == ADMIN_EMAIL):
+            continue
+        uid = str(u.get("_id"))
+        free_check = bool(await db.free_audit_claims.find_one({"_id": uid})
+                          or await db.free_audit_claims.find_one({"email": email}))
+        books = await db.projects.count_documents({"user_id": uid})
+        paid = bool(await db.payment_transactions.find_one({"user_id": uid, "payment_status": "paid"}))
+        rows.append({"email": email, "name": u.get("name") or "", "signed_up_at": made,
+                     "free_check": free_check, "books": books, "paid": paid,
+                     "came_from": u.get("source") or ""})
+    rows.sort(key=lambda r: r["signed_up_at"], reverse=True)
+    return {"days": days, "signups": rows}
 
 
 @api_router.get("/admin/beta/passes")
