@@ -1,0 +1,10 @@
+# Caddy gets and renews the HTTPS certificate on its own.
+api.sparkprep.legenddary.com {
+	encode gzip
+	reverse_proxy app:8000 {
+		transport http {
+			read_timeout 15m
+			write_timeout 15m
+		}
+	}
+}
