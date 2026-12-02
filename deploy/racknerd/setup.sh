@@ -58,7 +58,7 @@ systemctl daemon-reload
 systemctl enable sparkprep-update.timer >/dev/null
 
 if ! grep -q '^MONGO_URL=' /opt/sparkprep/.env; then
-  if [ -r /dev/tty ]; then
+  if [ -z "${SPARKPREP_NO_WIZARD:-}" ] && [ -r /dev/tty ]; then
     bash /opt/sparkprep/app/deploy/racknerd/env-wizard.sh < /dev/tty
   else
     echo "Next: run  bash /opt/sparkprep/app/deploy/racknerd/env-wizard.sh"
