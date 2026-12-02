@@ -1,0 +1,38 @@
+# SparkPrep server on a RackNerd VPS.
+# Lives at /opt/sparkprep/app/deploy/racknerd on the server.
+# Secrets are NOT in this repo: they sit in /opt/sparkprep/.env on the server only.
+services:
+  app:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file: /opt/sparkprep/.env
+    environment:
+      PORT: "8000"
+      DATA_DIR: /var/data
+    volumes:
+      - /opt/sparkprep/data:/var/data
+    expose:
+      - "8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/api/health',timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+  caddy:
+    image: caddy:2.8
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      SPARKPREP_HOSTS: ${SPARKPREP_HOSTS}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - /opt/sparkprep/caddy-data:/data
+      - /opt/sparkprep/caddy-config:/config
+    depends_on:
+      - app
