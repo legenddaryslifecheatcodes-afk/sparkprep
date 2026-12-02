@@ -28,6 +28,8 @@ services:
     ports:
       - "80:80"
       - "443:443"
+    environment:
+      SPARKPREP_HOSTS: ${SPARKPREP_HOSTS}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - /opt/sparkprep/caddy-data:/data

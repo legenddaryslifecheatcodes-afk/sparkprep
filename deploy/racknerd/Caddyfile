@@ -1,5 +1,5 @@
 # Caddy gets and renews the HTTPS certificate on its own.
-api.sparkprep.legenddary.com {
+{$SPARKPREP_HOSTS} {
 	encode gzip
 	reverse_proxy app:8000 {
 		transport http {
