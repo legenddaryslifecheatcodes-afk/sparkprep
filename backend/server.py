@@ -6690,6 +6690,134 @@ async def admin_revoke_pass(code: str, _: dict = Depends(require_admin)):
 
 
 
+# ── Command Center stats (admin only) ──────────────────────────────────────
+# Aggregates real metrics from existing collections for the AI Command Center.
+# Every number comes from an actual DB query — nothing is estimated or fabricated.
+@api_router.get("/admin/stats")
+async def admin_stats(_: dict = Depends(require_admin)):
+    now = datetime.now(timezone.utc)
+    today_str = now.strftime("%Y-%m-%d")
+    month_start = now.replace(day=1).strftime("%Y-%m-%d")
+    last_month_start = (now.replace(day=1) - timedelta(days=1)).replace(day=1).strftime("%Y-%m-%d")
+    last_month_end = (now.replace(day=1) - timedelta(days=1)).strftime("%Y-%m-%d")
+
+    result = {
+        "generated_at": now.isoformat(),
+        "data_sources": {},
+    }
+
+    # ── Visits from db.pageviews (traffic.py) ──
+    try:
+        human_filter = {"bot": {"$ne": True}, "event": "pageview"}
+        visits_today = await db.pageviews.count_documents({**human_filter, "day": today_str})
+        visits_mtd = 0
+        async for doc in db.pageviews.find({**human_filter, "day": {"$gte": month_start}}):
+            visits_mtd += 1
+        visits_last_month = 0
+        async for doc in db.pageviews.find({**human_filter, "day": {"$gte": last_month_start, "$lte": last_month_end}}):
+            visits_last_month += 1
+        result["visits_today"] = visits_today
+        result["visits_mtd"] = visits_mtd
+        result["visits_last_month"] = visits_last_month
+        result["data_sources"]["visits"] = "pageviews collection (traffic.py beacon)"
+    except Exception:
+        result["visits_today"] = None
+        result["visits_mtd"] = None
+        result["visits_last_month"] = None
+        result["data_sources"]["visits"] = "unavailable"
+
+    # ── Subscribers: users with a paid tier ──
+    try:
+        paid_tiers = [t for t in TIERS if TIERS[t]["price_cents"] > 0]
+        subscribers = await db.users.count_documents({
+            "tier": {"$in": paid_tiers},
+            "is_guest": {"$ne": True},
+        })
+        result["subscribers"] = subscribers
+        result["data_sources"]["subscribers"] = "users collection (tier in paid tiers)"
+    except Exception:
+        result["subscribers"] = None
+        result["data_sources"]["subscribers"] = "unavailable"
+
+    # ── Revenue MTD from payment_transactions ──
+    try:
+        revenue_mtd = 0
+        async for t in db.payment_transactions.find({"payment_status": "paid"}):
+            paid_at = str(t.get("paid_at") or t.get("updated_at") or t.get("created_at") or "")[:10]
+            if paid_at >= month_start:
+                revenue_mtd += (t.get("price_cents") or 0)
+        result["revenue_mtd"] = revenue_mtd  # in cents
+        result["data_sources"]["revenue"] = "payment_transactions collection (price_cents sum)"
+    except Exception:
+        result["revenue_mtd"] = None
+        result["data_sources"]["revenue"] = "unavailable"
+
+    # ── Trial sign-ups: users who registered this month (non-guest, non-admin) ──
+    try:
+        trial_signups = 0
+        async for u in db.users.find({}):
+            if u.get("is_guest"):
+                continue
+            created = str(u.get("created_at") or "")[:10]
+            if created >= month_start:
+                email = str(u.get("email") or "").lower()
+                if not (ADMIN_EMAIL and email == ADMIN_EMAIL):
+                    trial_signups += 1
+        result["trial_signups"] = trial_signups
+        result["data_sources"]["trial_signups"] = "users collection (created_at >= month start, non-guest)"
+    except Exception:
+        result["trial_signups"] = None
+        result["data_sources"]["trial_signups"] = "unavailable"
+
+    # ── Paid conversions this month ──
+    try:
+        paid_conversions = 0
+        async for t in db.payment_transactions.find({"payment_status": "paid"}):
+            paid_at = str(t.get("paid_at") or t.get("updated_at") or t.get("created_at") or "")[:10]
+            if paid_at >= month_start:
+                paid_conversions += 1
+        result["paid_conversions"] = paid_conversions
+        result["data_sources"]["paid_conversions"] = "payment_transactions collection (paid this month)"
+    except Exception:
+        result["paid_conversions"] = None
+        result["data_sources"]["paid_conversions"] = "unavailable"
+
+    # ── Total registered users ──
+    try:
+        total_users = await db.users.count_documents({"is_guest": {"$ne": True}})
+        result["total_users"] = total_users
+        result["data_sources"]["total_users"] = "users collection (non-guest)"
+    except Exception:
+        result["total_users"] = None
+        result["data_sources"]["total_users"] = "unavailable"
+
+    # ── Total projects created ──
+    try:
+        total_projects = await db.projects.count_documents({})
+        result["total_projects"] = total_projects
+        result["data_sources"]["total_projects"] = "projects collection"
+    except Exception:
+        result["total_projects"] = None
+        result["data_sources"]["total_projects"] = "unavailable"
+
+    # ── Email leads collected ──
+    try:
+        total_leads = await db.leads.count_documents({})
+        leads_mtd = 0
+        async for lead in db.leads.find({}):
+            if str(lead.get("first_seen") or "")[:10] >= month_start:
+                leads_mtd += 1
+        result["email_leads_total"] = total_leads
+        result["email_leads_mtd"] = leads_mtd
+        result["data_sources"]["email_leads"] = "leads collection"
+    except Exception:
+        result["email_leads_total"] = None
+        result["email_leads_mtd"] = None
+        result["data_sources"]["email_leads"] = "unavailable"
+
+    return result
+
+
 async def _find_owned_project(project_id: str, user: dict):
     try:
         return await db.projects.find_one({"_id": ObjectId(project_id), "user_id": user["id"]})
