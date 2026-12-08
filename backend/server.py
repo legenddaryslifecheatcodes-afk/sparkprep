@@ -3728,9 +3728,21 @@ async def stripe_webhook(request: Request):
         session_id = obj_get("id")
         record = await db.payment_transactions.find_one({"session_id": session_id})
         if record and record.get("payment_status") != "paid":
+            # Stamp the invoice ID so invoice.paid's upsert-by-invoice-id finds this
+            # record instead of creating a duplicate for the initial subscription payment.
+            checkout_invoice_id = None
+            try:
+                checkout_invoice_id = obj_get("invoice")
+                if checkout_invoice_id and not isinstance(checkout_invoice_id, str):
+                    checkout_invoice_id = getattr(checkout_invoice_id, "id", None) or (checkout_invoice_id.get("id") if isinstance(checkout_invoice_id, dict) else None)
+            except Exception:
+                pass
+            update_set = {"status": "completed", "payment_status": "paid", "updated_at": now_iso}
+            if checkout_invoice_id:
+                update_set["stripe_invoice_id"] = checkout_invoice_id
             await db.payment_transactions.update_one(
                 {"session_id": session_id},
-                {"$set": {"status": "completed", "payment_status": "paid", "updated_at": now_iso}},
+                {"$set": update_set},
             )
             await db.financial_events.update_one(
                 {"stripe_event_id": f"checkout:{session_id}"},
@@ -3773,20 +3785,78 @@ async def stripe_webhook(request: Request):
         inv_amount = obj_get("amount_paid") or obj_get("total") or 0
         inv_sub_id = book_pass.purchases.invoice_subscription_id(obj)
         if inv_id and inv_amount > 0 and inv_sub_id:
-            await db.payment_transactions.update_one(
-                {"stripe_invoice_id": inv_id},
-                {"$setOnInsert": {
-                    "stripe_invoice_id": inv_id,
-                    "stripe_subscription_id": inv_sub_id,
-                    "amount": inv_amount,
-                    "currency": obj_get("currency") or "usd",
-                    "product": "subscription",
-                    "payment_status": "paid",
-                    "source": "invoice_paid_webhook",
-                    "created_at": now_iso,
-                }},
-                upsert=True,
-            )
+            # Check if a checkout record already exists for this invoice (initial payment).
+            # checkout.session.completed stamps stripe_invoice_id, but invoice.paid can
+            # arrive first; also check by subscription_id + pending status as a fallback
+            # for the initial invoice only.
+            existing = await db.payment_transactions.find_one({"stripe_invoice_id": inv_id})
+            if not existing:
+                # Could be the initial invoice arriving before checkout.session.completed
+                # stamped the invoice ID. Look for the pending checkout record.
+                checkout_sub_id = None
+                try:
+                    parent = obj_get("parent") or {}
+                    sd = parent.get("subscription_details") if isinstance(parent, dict) else getattr(parent, "subscription_details", None)
+                    if sd:
+                        checkout_sub_id = sd.get("subscription") if isinstance(sd, dict) else getattr(sd, "subscription", None)
+                except Exception:
+                    pass
+                if not checkout_sub_id:
+                    # Try the lines for the checkout session
+                    lines = obj_get("lines")
+                    if lines:
+                        line_data = lines.get("data", []) if isinstance(lines, dict) else getattr(lines, "data", [])
+                        for ln in line_data:
+                            ln_sub = ln.get("subscription") if isinstance(ln, dict) else getattr(ln, "subscription", None)
+                            if ln_sub:
+                                checkout_sub_id = ln_sub
+                                break
+
+                # Look for a checkout-created record that has this subscription but no invoice ID yet
+                if checkout_sub_id or inv_sub_id:
+                    pending = await db.payment_transactions.find_one({
+                        "product": "subscription",
+                        "stripe_invoice_id": {"$exists": False},
+                        "$or": [
+                            {"stripe_subscription_id": inv_sub_id},
+                            {"stripe_subscription_id": checkout_sub_id},
+                        ] if checkout_sub_id and checkout_sub_id != inv_sub_id else [
+                            {"stripe_subscription_id": inv_sub_id},
+                        ],
+                    })
+                    if not pending:
+                        # Also try matching by amount + product for checkout records
+                        # that don't have stripe_subscription_id yet
+                        pending = await db.payment_transactions.find_one({
+                            "product": "subscription",
+                            "stripe_invoice_id": {"$exists": False},
+                            "amount": inv_amount,
+                            "payment_status": {"$in": ["pending", "paid"]},
+                        })
+                    if pending:
+                        # Stamp the existing checkout record with this invoice ID
+                        await db.payment_transactions.update_one(
+                            {"_id": pending["_id"]},
+                            {"$set": {"stripe_invoice_id": inv_id, "stripe_subscription_id": inv_sub_id}},
+                        )
+                        existing = pending
+
+            if not existing:
+                # Genuinely new invoice (renewal), create a record
+                await db.payment_transactions.update_one(
+                    {"stripe_invoice_id": inv_id},
+                    {"$setOnInsert": {
+                        "stripe_invoice_id": inv_id,
+                        "stripe_subscription_id": inv_sub_id,
+                        "amount": inv_amount,
+                        "currency": obj_get("currency") or "usd",
+                        "product": "subscription",
+                        "payment_status": "paid",
+                        "source": "invoice_paid_webhook",
+                        "created_at": now_iso,
+                    }},
+                    upsert=True,
+                )
             await db.financial_events.update_one(
                 {"stripe_event_id": f"invoice:{inv_id}"},
                 {"$setOnInsert": {
