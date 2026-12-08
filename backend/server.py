@@ -6745,9 +6745,9 @@ async def admin_stats(_: dict = Depends(require_admin)):
         async for t in db.payment_transactions.find({"payment_status": "paid"}):
             paid_at = str(t.get("paid_at") or t.get("updated_at") or t.get("created_at") or "")[:10]
             if paid_at >= month_start:
-                revenue_mtd += (t.get("price_cents") or 0)
+                revenue_mtd += (t.get("amount") or t.get("price_cents") or 0)
         result["revenue_mtd"] = revenue_mtd  # in cents
-        result["data_sources"]["revenue"] = "payment_transactions collection (price_cents sum)"
+        result["data_sources"]["revenue"] = "payment_transactions collection (amount sum, paid only)"
     except Exception:
         result["revenue_mtd"] = None
         result["data_sources"]["revenue"] = "unavailable"
