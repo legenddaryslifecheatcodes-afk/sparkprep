@@ -2,8 +2,8 @@
 
 Endpoints (all mounted under the existing api_router at /api):
     POST /brain/ingest     — authenticated ingest of real SEO/agent data
-    GET  /brain/report     — latest snapshot + keyword rankings from MongoDB
-    GET  /brain/status     — agent log entries + collection health counts
+    GET  /brain/report     — latest snapshot + keyword rankings + live business metrics
+    GET  /brain/status     — agent log entries + collection counts + revenue breakdown
 
 APScheduler job:
     Runs every hour, reads MongoDB aggregates, writes a heartbeat entry to
@@ -30,6 +30,9 @@ logger = logging.getLogger("sparkprep.brain")
 brain_router = APIRouter(prefix="/brain", tags=["brain"])
 
 _scheduler: AsyncIOScheduler | None = None
+
+# Products that represent subscription payments (all tiers).
+_SUBSCRIPTION_TIERS = {"author", "creator_pro", "publisher", "studio", "member"}
 
 
 # ---------------------------------------------------------------------------
@@ -63,6 +66,51 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _today_str() -> str:
+    return datetime.now(timezone.utc).date().isoformat()
+
+
+# ---------------------------------------------------------------------------
+# Revenue helper — works against both Motor and MemoryCollection.
+# MemoryCollection.find() only supports exact equality matching, so we filter
+# by payment_status="paid" (exact match) then bucket by product in Python.
+# ---------------------------------------------------------------------------
+
+async def _revenue_breakdown(db) -> dict:
+    """Return revenue split by product type, amounts in dollars."""
+    cents = {
+        "audit_standard": 0,
+        "audit_advanced": 0,
+        "book_pass": 0,
+        "subscription": 0,
+        "other": 0,
+    }
+    counts = {k: 0 for k in cents}
+
+    async for tx in getattr(db, "payment_transactions").find({"payment_status": "paid"}):
+        amount = tx.get("amount") or 0
+        product = tx.get("product") or ""
+        if product == "audit_099":
+            key = "audit_standard"
+        elif product == "advanced_interior_check":
+            key = "audit_advanced"
+        elif product == "book_pass":
+            key = "book_pass"
+        elif product in _SUBSCRIPTION_TIERS:
+            key = "subscription"
+        else:
+            key = "other"
+        cents[key] += amount
+        counts[key] += 1
+
+    total_cents = sum(cents.values())
+    return {
+        "total_dollars": round(total_cents / 100, 2),
+        "by_product": {k: round(v / 100, 2) for k, v in cents.items()},
+        "transaction_counts": counts,
+    }
+
+
 # ---------------------------------------------------------------------------
 # Ingest endpoint
 # ---------------------------------------------------------------------------
@@ -74,10 +122,10 @@ async def brain_ingest(
 ):
     """Receive real SEO/agent data pushed by Claude scheduled tasks.
 
-    Expected JSON body (all fields optional — only present keys are stored):
+    Expected JSON body:
     {
         "type": "seo_snapshot" | "keyword_rankings" | "agent_log",
-        "data": { ... }
+        "data": { ... }  or  [ ... ]
     }
     Writes to MongoDB collection matching `type`.
     """
@@ -125,7 +173,14 @@ async def brain_ingest(
 
 @brain_router.get("/report")
 async def brain_report():
-    """Return latest SEO snapshot and top keyword rankings from MongoDB.
+    """Return latest SEO snapshot, top keywords, and live business metrics.
+
+    Business metrics pulled from real production collections:
+      - users:               registered (non-guest) count, guest count, member count
+      - pageviews:           today's non-bot page views
+      - leads:               total lead count
+      - seo_snapshot:        most recent snapshot
+      - keyword_rankings:    top 50 by search_volume
 
     Returns zeroed structure if collections are empty — never crashes.
     """
@@ -134,6 +189,7 @@ async def brain_report():
         return JSONResponse({"ok": False, "error": "Database unavailable"}, status_code=503)
 
     try:
+        # --- SEO data ---
         snapshot = await getattr(db, "seo_snapshot").find_one({}, sort=[("captured_at", -1)])
         if snapshot:
             snapshot.pop("_id", None)
@@ -144,11 +200,40 @@ async def brain_report():
             kw.pop("_id", None)
             keywords.append(kw)
 
+        # --- User counts ---
+        # MemoryCollection.find() only supports exact equality, so we iterate
+        # all users and bucket by is_guest in Python. Works identically for Motor.
+        registered_users = 0
+        guest_users = 0
+        async for u in getattr(db, "users").find({}):
+            if u.get("is_guest") is True:
+                guest_users += 1
+            else:
+                registered_users += 1
+        member_users = await getattr(db, "users").count_documents({"tier": "member"})
+
+        # --- Today's pageviews (real visitors only) ---
+        today = _today_str()
+        todays_pageviews = await getattr(db, "pageviews").count_documents(
+            {"day": today, "bot": False}
+        )
+
+        # --- Lead count ---
+        lead_count = await getattr(db, "leads").count_documents({})
+
         return JSONResponse({
             "ok": True,
             "snapshot": snapshot or {},
             "keyword_count": len(keywords),
             "keywords": keywords,
+            "business_metrics": {
+                "registered_users": registered_users,
+                "guest_users": guest_users,
+                "member_users": member_users,
+                "todays_pageviews": todays_pageviews,
+                "lead_count": lead_count,
+                "as_of_date": today,
+            },
         })
     except Exception as exc:
         logger.error("brain_report error: %s", exc)
@@ -161,8 +246,17 @@ async def brain_report():
 
 @brain_router.get("/status")
 async def brain_status():
-    """Return agent log entries and collection health counts.
+    """Return agent log entries, collection counts, and revenue breakdown.
 
+    Revenue is read from payment_transactions where payment_status="paid",
+    split cleanly by product type to avoid double-counting:
+      audit_standard   — product="audit_099"
+      audit_advanced   — product="advanced_interior_check"
+      book_pass        — product="book_pass"
+      subscription     — product in {author, creator_pro, publisher, studio, member}
+      other            — anything else paid
+
+    All amounts are in dollars (cents / 100, rounded to 2 decimal places).
     Returns zeroed structure if collections are empty — never crashes.
     """
     db = _db()
@@ -180,6 +274,8 @@ async def brain_status():
         kw_count = await getattr(db, "keyword_rankings").count_documents({})
         log_count = await getattr(db, "agent_log").count_documents({})
 
+        revenue = await _revenue_breakdown(db)
+
         return JSONResponse({
             "ok": True,
             "collection_counts": {
@@ -187,6 +283,7 @@ async def brain_status():
                 "keyword_rankings": kw_count,
                 "agent_log": log_count,
             },
+            "revenue": revenue,
             "recent_log_entries": logs,
         })
     except Exception as exc:
