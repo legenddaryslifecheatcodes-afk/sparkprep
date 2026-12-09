@@ -17,6 +17,7 @@ from .config import (AUDIT_SPECIAL_CENTS, BOOK_PASS_PRICE_CENTS, MEMBER_BOOK_PRI
                      PASS_WINDOW_DAYS, PLANS)
 from .entitlements import (_get, book_price_cents, refresh_member_status, grant_credit, grant_for_invoice, is_member, register_subscription,
                            iso, now_utc)
+from spid import generate_spti, generate_spsi
 
 DEFAULT_ORIGIN = "https://sparkprep.legenddary.com"
 _ALLOWED_ORIGIN_RE = re.compile(
@@ -111,9 +112,16 @@ async def start_checkout(*, db, stripe, user: dict, product: str, origin_url: st
         mode = "subscription"
         sub_kwargs = {"subscription_data": {"metadata": {"user_id": user["id"], "product": "subscription", "plan": plan}}}
 
-    metadata = {"user_id": user["id"], "product": product}
+    spti = generate_spti()
+    spsi = generate_spsi() if mode == "subscription" else None
+    metadata = {"user_id": user["id"], "product": product, "spti": spti}
+    if spsi:
+        metadata["spsi"] = spsi
     if plan:
         metadata["plan"] = plan
+    if spsi and sub_kwargs.get("subscription_data"):
+        sub_kwargs["subscription_data"]["metadata"]["spsi"] = spsi
+        sub_kwargs["subscription_data"]["metadata"]["spti"] = spti
     credit = min(credit, max(list_price - 1, 0))
     kwargs = dict(mode=mode, line_items=[{"price_data": price_data, "quantity": 1}],
                   success_url=f"{origin}/payment/success?session_id={{CHECKOUT_SESSION_ID}}",
@@ -134,13 +142,18 @@ async def start_checkout(*, db, stripe, user: dict, product: str, origin_url: st
 
     if audit_id:
         await db.audits.update_one({"audit_id": audit_id}, {"$set": {"credit_reserved_session": session.id}})
-    await db.payment_transactions.insert_one({
+    tx_doc = {
         "session_id": session.id, "user_id": user["id"], "product": product, "plan": plan, "audit_id": audit_id,
+        "spti": spti,
         "amount": list_price - credit, "list_price": list_price, "audit_credit": credit, "currency": "usd",
         "status": "initiated", "payment_status": "pending", "created_at": iso(now_utc()),
-    })
-    return {"checkout_url": session.url, "session_id": session.id, "you_pay_cents": list_price - credit,
-            "audit_credit_cents": credit}
+    }
+    if spsi:
+        tx_doc["spsi"] = spsi
+    await db.payment_transactions.insert_one(tx_doc)
+    return {"checkout_url": session.url, "session_id": session.id, "spti": spti,
+            **({"spsi": spsi} if spsi else {}),
+            "you_pay_cents": list_price - credit, "audit_credit_cents": credit}
 
 
 # ------------------------------------------------------------------ Stripe's confirmations
@@ -162,7 +175,8 @@ async def on_session_paid(db, stripe, record: dict, session) -> None:
         sub_id = _get(session, "subscription")
         sub_id = sub_id if isinstance(sub_id, str) or sub_id is None else _get(sub_id, "id")
         if sub_id:
-            await register_subscription(db, user_id=user_id, subscription_id=sub_id, plan=record.get("plan"))
+            await register_subscription(db, user_id=user_id, subscription_id=sub_id, plan=record.get("plan"),
+                                        spsi=record.get("spsi"))
             inv_id = _get(session, "invoice")
             inv_id = inv_id if isinstance(inv_id, str) or inv_id is None else _get(inv_id, "id")
             if inv_id:

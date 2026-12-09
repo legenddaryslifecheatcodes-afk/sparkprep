@@ -211,13 +211,20 @@ def invoice_period_end(invoice) -> Optional[datetime]:
     return datetime.fromtimestamp(int(ts), tz=timezone.utc) if ts else None
 
 
-async def register_subscription(db, *, user_id: str, subscription_id: str, plan: str, status: str = "active"):
+async def register_subscription(db, *, user_id: str, subscription_id: str, plan: str, status: str = "active",
+                                spsi: str | None = None):
     existing = await db.book_subscriptions.find_one({"subscription_id": subscription_id})
     if existing:
-        await db.book_subscriptions.update_one({"subscription_id": subscription_id}, {"$set": {"status": status}})
+        update = {"status": status}
+        if spsi and not existing.get("spsi"):
+            update["spsi"] = spsi
+        await db.book_subscriptions.update_one({"subscription_id": subscription_id}, {"$set": update})
         return
-    await db.book_subscriptions.insert_one({"subscription_id": subscription_id, "user_id": user_id, "plan": plan,
-                                            "status": status, "created_at": iso(now_utc())})
+    doc = {"subscription_id": subscription_id, "user_id": user_id, "plan": plan,
+           "status": status, "created_at": iso(now_utc())}
+    if spsi:
+        doc["spsi"] = spsi
+    await db.book_subscriptions.insert_one(doc)
 
 
 async def grant_for_invoice(db, invoice, *, user_id: str, subscription_id: str, plan: str) -> int:

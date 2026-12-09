@@ -72,6 +72,7 @@ from image_upscale_engine import upscale_to_size_with_info, upscale_file_for_pri
 from independent_check import run_independent_check
 import autofix_agents
 import book_pass
+from spid import generate_spti, generate_spsi
 import author_studio
 import open_house
 import traffic
@@ -3750,6 +3751,8 @@ async def stripe_webhook(request: Request):
                     "stripe_event_id": f"checkout:{session_id}",
                     "event_type": "checkout_payment",
                     "stripe_session_id": session_id,
+                    "spti": record.get("spti"),
+                    "spsi": record.get("spsi"),
                     "amount_cents": record.get("amount") or 0,
                     "currency": record.get("currency") or "usd",
                     "product": record.get("product"),
@@ -3842,12 +3845,18 @@ async def stripe_webhook(request: Request):
                         existing = pending
 
             if not existing:
-                # Genuinely new invoice (renewal), create a record
+                # Genuinely new invoice (renewal), create a record with fresh SPTI
+                renewal_spti = generate_spti()
+                # Carry SPSI from the subscription record
+                sub_rec = await db.book_subscriptions.find_one({"subscription_id": inv_sub_id})
+                renewal_spsi = sub_rec.get("spsi") if sub_rec else None
                 await db.payment_transactions.update_one(
                     {"stripe_invoice_id": inv_id},
                     {"$setOnInsert": {
                         "stripe_invoice_id": inv_id,
                         "stripe_subscription_id": inv_sub_id,
+                        "spti": renewal_spti,
+                        "spsi": renewal_spsi,
                         "amount": inv_amount,
                         "currency": obj_get("currency") or "usd",
                         "product": "subscription",
@@ -3857,6 +3866,9 @@ async def stripe_webhook(request: Request):
                     }},
                     upsert=True,
                 )
+            # Resolve SPTI/SPSI for financial_events from whatever record we have
+            fe_spti = (existing or {}).get("spti") if existing else renewal_spti
+            fe_spsi = (existing or {}).get("spsi") if existing else renewal_spsi
             await db.financial_events.update_one(
                 {"stripe_event_id": f"invoice:{inv_id}"},
                 {"$setOnInsert": {
@@ -3864,6 +3876,8 @@ async def stripe_webhook(request: Request):
                     "event_type": "subscription_payment",
                     "stripe_invoice_id": inv_id,
                     "stripe_subscription_id": inv_sub_id,
+                    "spti": fe_spti,
+                    "spsi": fe_spsi,
                     "amount_cents": inv_amount,
                     "currency": obj_get("currency") or "usd",
                     "created_at": now_iso,
@@ -3895,6 +3909,12 @@ async def stripe_webhook(request: Request):
 
     elif t == "charge.refunded":
         charge_id = obj_get("id")
+        # Look up original transaction's SPTI via payment_intent
+        _pi_id = obj_get("payment_intent")
+        _orig_tx = await db.payment_transactions.find_one({"stripe_payment_intent_id": _pi_id}) if _pi_id else None
+        if not _orig_tx and charge_id:
+            _orig_tx = await db.payment_transactions.find_one({"stripe_charge_id": charge_id})
+        _original_spti = _orig_tx.get("spti") if _orig_tx else None
         stripe_refunds = obj_get("refunds")
         refund_list = []
         if stripe_refunds:
@@ -3910,6 +3930,7 @@ async def stripe_webhook(request: Request):
                 "stripe_refund_id": refund_id,
                 "stripe_charge_id": charge_id,
                 "stripe_payment_intent_id": obj_get("payment_intent"),
+                "original_spti": _original_spti,
                 "amount_cents": amount_cents,
                 "currency": ref_get("currency") or "usd",
                 "reason": ref_get("reason") or "unknown",
@@ -3928,6 +3949,7 @@ async def stripe_webhook(request: Request):
                     "event_type": "refund",
                     "stripe_charge_id": charge_id,
                     "stripe_refund_id": refund_id,
+                    "original_spti": _original_spti,
                     "amount_cents": amount_cents,
                     "currency": ref_get("currency") or "usd",
                     "created_at": now_iso,
@@ -3937,12 +3959,21 @@ async def stripe_webhook(request: Request):
 
     elif t == "charge.dispute.created":
         dispute_id = obj_get("id")
+        # Look up original transaction's SPTI
+        _disp_pi = obj_get("payment_intent")
+        _disp_tx = await db.payment_transactions.find_one({"stripe_payment_intent_id": _disp_pi}) if _disp_pi else None
+        if not _disp_tx:
+            _disp_charge = obj_get("charge")
+            if _disp_charge:
+                _disp_tx = await db.payment_transactions.find_one({"stripe_charge_id": _disp_charge})
+        _disp_spti = _disp_tx.get("spti") if _disp_tx else None
         existing = await db.dispute_records.find_one({"stripe_dispute_id": dispute_id})
         if not existing:
             await db.dispute_records.insert_one({
                 "stripe_dispute_id": dispute_id,
                 "stripe_charge_id": obj_get("charge"),
                 "stripe_payment_intent_id": obj_get("payment_intent"),
+                "original_spti": _disp_spti,
                 "amount_cents": obj_get("amount") or 0,
                 "currency": obj_get("currency") or "usd",
                 "reason": obj_get("reason") or "unknown",
@@ -3958,6 +3989,7 @@ async def stripe_webhook(request: Request):
                     "event_type": "dispute_opened",
                     "stripe_dispute_id": dispute_id,
                     "stripe_charge_id": obj_get("charge"),
+                    "original_spti": _disp_spti,
                     "amount_cents": obj_get("amount") or 0,
                     "currency": obj_get("currency") or "usd",
                     "created_at": now_iso,
@@ -6227,13 +6259,14 @@ async def _start_audit_checkout(a: dict, level: str, *, origin: str, success_url
             if advanced else "Every issue pinpointed: what failed, where, and the publisher requirement it breaks.")
     if upgrading:
         desc += " You pay only the difference from your standard audit."
+    spti = generate_spti()
     try:
         session = stripe.checkout.Session.create(
             mode="payment",
             line_items=[{"price_data": {"currency": "usd", "product_data": {"name": name, "description": desc},
                                         "unit_amount": amount}, "quantity": 1}],
             success_url=success_url, cancel_url=cancel_url,
-            metadata={"audit_id": a["audit_id"], "level": level, "purpose": "print_failure_audit"},
+            metadata={"audit_id": a["audit_id"], "level": level, "purpose": "print_failure_audit", "spti": spti},
             allow_promotion_codes=True,  # referral partner discount codes
             **({"customer_email": email} if email else {}),
         )
@@ -6242,10 +6275,11 @@ async def _start_audit_checkout(a: dict, level: str, *, origin: str, success_url
     await db.audits.update_one({"audit_id": a["audit_id"]}, {"$set": {"session_id": session.id}})
     await db.payment_transactions.insert_one({
         "session_id": session.id, "audit_id": a["audit_id"], "amount": amount, "level": level,
+        "spti": spti,
         "currency": "usd", "status": "initiated", "payment_status": "pending", "product": "audit_099",
         "created_at": datetime.now(timezone.utc).isoformat(), **(extra_tx or {}),
     })
-    return {"checkout_url": session.url, "session_id": session.id, "audit_id": a["audit_id"], "amount_cents": amount}
+    return {"checkout_url": session.url, "session_id": session.id, "spti": spti, "audit_id": a["audit_id"], "amount_cents": amount}
 
 
 async def _mark_audit_paid(audit_id: str, level: Optional[str]):
@@ -7107,7 +7141,11 @@ async def admin_initiate_refund(request: Request, admin: dict = Depends(require_
     if not payment_tx_id:
         raise HTTPException(400, "payment_transaction_id is required")
 
-    tx = await db.payment_transactions.find_one({"session_id": payment_tx_id})
+    # Support lookup by SPTI, session_id, or ObjectId
+    if payment_tx_id.startswith("SPTI-"):
+        tx = await db.payment_transactions.find_one({"spti": payment_tx_id})
+    else:
+        tx = await db.payment_transactions.find_one({"session_id": payment_tx_id})
     if not tx:
         from bson import ObjectId as _OID
         try:
@@ -7158,6 +7196,7 @@ async def admin_initiate_refund(request: Request, admin: dict = Depends(require_
         "stripe_refund_id": stripe_refund.id,
         "stripe_charge_id": stripe_refund.charge,
         "stripe_payment_intent_id": payment_intent_id,
+        "original_spti": tx.get("spti"),
         "amount_cents": refund_amount,
         "currency": "usd",
         "reason": reason or "management_exception",
@@ -7186,6 +7225,109 @@ async def admin_disputes(admin: dict = Depends(require_admin)):
         d.pop("_id", None)
         records.append(d)
     return {"disputes": records, "count": len(records)}
+
+
+@api_router.get("/admin/transactions/search")
+async def admin_search_transactions(q: str, admin: dict = Depends(require_admin)):
+    """Search transactions by SPTI, SPSI, Stripe session ID, user_id, or product."""
+    results = []
+    if q.startswith("SPTI-"):
+        tx = await db.payment_transactions.find_one({"spti": q})
+        if tx:
+            tx.pop("_id", None)
+            results.append(tx)
+    elif q.startswith("SPSI-"):
+        async for tx in db.payment_transactions.find({"spsi": q}).sort("created_at", -1).limit(50):
+            tx.pop("_id", None)
+            results.append(tx)
+    elif q.startswith("cs_"):
+        tx = await db.payment_transactions.find_one({"session_id": q})
+        if tx:
+            tx.pop("_id", None)
+            results.append(tx)
+    else:
+        async for tx in db.payment_transactions.find({"$or": [
+            {"user_id": q}, {"product": q}, {"stripe_invoice_id": q},
+        ]}).sort("created_at", -1).limit(50):
+            tx.pop("_id", None)
+            results.append(tx)
+    # Also search refunds and disputes by original_spti
+    refunds, disputes = [], []
+    if q.startswith("SPTI-"):
+        async for r in db.refund_records.find({"original_spti": q}):
+            r.pop("_id", None)
+            refunds.append(r)
+        async for d in db.dispute_records.find({"original_spti": q}):
+            d.pop("_id", None)
+            disputes.append(d)
+    return {"transactions": results, "refunds": refunds, "disputes": disputes, "query": q}
+
+
+@api_router.get("/admin/subscriptions/search")
+async def admin_search_subscriptions(q: str, admin: dict = Depends(require_admin)):
+    """Search subscriptions by SPSI, Stripe subscription ID, or user_id."""
+    results = []
+    query_filter = {"spsi": q} if q.startswith("SPSI-") else (
+        {"subscription_id": q} if q.startswith("sub_") else {"user_id": q}
+    )
+    async for s in db.book_subscriptions.find(query_filter).sort("created_at", -1).limit(50):
+        s.pop("_id", None)
+        results.append(s)
+    return {"subscriptions": results, "query": q}
+
+
+@api_router.post("/admin/financial/migrate-identifiers")
+async def admin_migrate_identifiers(admin: dict = Depends(require_admin)):
+    """Backfill SPTI/SPSI on existing records that lack them. Safe to run multiple times."""
+    tx_migrated, sub_migrated, refund_linked, dispute_linked = 0, 0, 0, 0
+    # 1. Backfill SPTI on payment_transactions
+    async for tx in db.payment_transactions.find({"spti": {"$exists": False}}):
+        spti = generate_spti()
+        await db.payment_transactions.update_one({"_id": tx["_id"]}, {"$set": {"spti": spti, "spti_migrated": True}})
+        tx_migrated += 1
+    # 2. Backfill SPSI on book_subscriptions
+    async for sub in db.book_subscriptions.find({"spsi": {"$exists": False}}):
+        spsi = generate_spsi()
+        await db.book_subscriptions.update_one({"_id": sub["_id"]}, {"$set": {"spsi": spsi, "spsi_migrated": True}})
+        sub_migrated += 1
+    # 3. Link refund_records to original_spti where missing
+    async for ref in db.refund_records.find({"original_spti": {"$exists": False}}):
+        pi_id = ref.get("stripe_payment_intent_id")
+        charge_id = ref.get("stripe_charge_id")
+        orig = None
+        if pi_id:
+            orig = await db.payment_transactions.find_one({"stripe_payment_intent_id": pi_id})
+        if not orig and charge_id:
+            orig = await db.payment_transactions.find_one({"stripe_charge_id": charge_id})
+        spti = orig.get("spti") if orig else None
+        await db.refund_records.update_one({"_id": ref["_id"]}, {"$set": {"original_spti": spti}})
+        refund_linked += 1
+    # 4. Link dispute_records to original_spti where missing
+    async for disp in db.dispute_records.find({"original_spti": {"$exists": False}}):
+        pi_id = disp.get("stripe_payment_intent_id")
+        charge_id = disp.get("stripe_charge_id")
+        orig = None
+        if pi_id:
+            orig = await db.payment_transactions.find_one({"stripe_payment_intent_id": pi_id})
+        if not orig and charge_id:
+            orig = await db.payment_transactions.find_one({"stripe_charge_id": charge_id})
+        spti = orig.get("spti") if orig else None
+        await db.dispute_records.update_one({"_id": disp["_id"]}, {"$set": {"original_spti": spti}})
+        dispute_linked += 1
+    # 5. Backfill SPSI on payment_transactions for subscriptions
+    async for tx in db.payment_transactions.find({"product": "subscription", "spsi": {"$exists": False}}):
+        sub_id = tx.get("stripe_subscription_id")
+        if sub_id:
+            sub_rec = await db.book_subscriptions.find_one({"subscription_id": sub_id})
+            if sub_rec and sub_rec.get("spsi"):
+                await db.payment_transactions.update_one({"_id": tx["_id"]}, {"$set": {"spsi": sub_rec["spsi"]}})
+    return {
+        "status": "migration_complete",
+        "transactions_backfilled": tx_migrated,
+        "subscriptions_backfilled": sub_migrated,
+        "refunds_linked": refund_linked,
+        "disputes_linked": dispute_linked,
+    }
 
 
 async def _find_owned_project(project_id: str, user: dict):
@@ -7528,6 +7670,12 @@ async def on_startup():
     await db.users.create_index("email", unique=True)
     await db.projects.create_index("user_id")
     await db.payment_transactions.create_index("session_id", unique=True)
+    await db.payment_transactions.create_index("spti", unique=True, sparse=True)
+    await db.payment_transactions.create_index("spsi", sparse=True)
+    await db.book_subscriptions.create_index("spsi", unique=True, sparse=True)
+    await db.refund_records.create_index("original_spti", sparse=True)
+    await db.dispute_records.create_index("original_spti", sparse=True)
+    await db.financial_events.create_index("spti", sparse=True)
     await db.beta_passes.create_index("code", unique=True)
     await db.beta_feedback.create_index("user_id")
     await db.leads.create_index("email")
