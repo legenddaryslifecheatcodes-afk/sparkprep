@@ -6995,6 +6995,14 @@ async def start_nightly_backups():
     task.add_done_callback(_BG_TASKS.discard)
 
 
+try:
+    from brain_api import brain_router, start_brain_scheduler, stop_brain_scheduler
+    api_router.include_router(brain_router)
+    _brain_loaded = True
+except Exception as _brain_err:
+    _brain_loaded = False
+    logger.warning("brain_api router not loaded: %s", _brain_err)
+
 app.include_router(api_router)
 
 app.add_middleware(RequestTimeoutMiddleware)
@@ -7023,6 +7031,8 @@ app.add_middleware(site_insights.InsightsMiddleware, recorder=_insights_record)
 
 @app.on_event("startup")
 async def on_startup():
+    if _brain_loaded:
+        start_brain_scheduler()
     if client is None:
         logger.info("Using in-memory database for local development startup")
         return
@@ -7074,6 +7084,8 @@ async def on_startup():
 
 @app.on_event("shutdown")
 async def on_shutdown():
+    if _brain_loaded:
+        stop_brain_scheduler()
     if client is not None:
         client.close()
 
