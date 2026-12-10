@@ -17,6 +17,7 @@ import PaymentCancel from "@/pages/PaymentCancel";
 import BetaRedeem from "@/pages/BetaRedeem";
 import BetaFeedback from "@/pages/BetaFeedback";
 import AdminBeta from "@/pages/AdminBeta";
+import LibraryArticle from "@/pages/LibraryArticle";
 
 function Protected({ children }) {
   const { user, loading } = useAuth();
@@ -44,6 +45,7 @@ export default function App() {
           <Route path="/register" element={<Register />} />
           <Route path="/pricing" element={<Pricing />} />
           <Route path="/specs" element={<SpecLibrary />} />
+          <Route path="/library/:slug" element={<LibraryArticle />} />
           <Route path="/audit" element={<AuditLanding />} />
           <Route path="/audit/:id/preview" element={<AuditPreview />} />
           <Route path="/audit/:id/report" element={<AuditReport />} />

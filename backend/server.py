@@ -7003,6 +7003,21 @@ except Exception as _brain_err:
     _brain_loaded = False
     logger.warning("brain_api router not loaded: %s", _brain_err)
 
+# Public library routes — no auth required, indexed by Google
+from author_studio import library as _lib
+
+@api_router.get("/library")
+async def public_library_list():
+    articles = _lib.published()
+    return {"articles": [_lib.card(a) for a in articles], "categories": _lib.CATEGORIES}
+
+@api_router.get("/library/{slug}")
+async def public_library_article(slug: str):
+    for a in _lib.published():
+        if a["slug"] == slug:
+            return {**_lib.card(a), "body": a["body"], "video_url": a.get("video_url")}
+    raise HTTPException(status_code=404, detail="Article not found")
+
 app.include_router(api_router)
 
 app.add_middleware(RequestTimeoutMiddleware)

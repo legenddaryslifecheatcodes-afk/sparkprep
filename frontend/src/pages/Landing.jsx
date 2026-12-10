@@ -36,7 +36,7 @@ export default function Landing() {
             </h1>
 
             <p className="mt-8 text-lg text-neutral-400 max-w-xl leading-relaxed">
-              Drop your book cover or interior into <span className="text-white font-semibold">SparkPrep</span> — it checks and fixes every technical requirement your printer needs, then hands you a file ready to submit. No rejections. No guessing. Works with <Link to="/specs" className="text-[#D4AF37] underline decoration-[#D4AF37]/40 hover:decoration-[#D4AF37]">Amazon KDP</Link>, <Link to="/specs" className="text-[#D4AF37] underline decoration-[#D4AF37]/40 hover:decoration-[#D4AF37]">IngramSpark</Link>, Barnes &amp; Noble Press, and Lulu.
+              Drop your book cover or interior into <span className="text-white font-semibold">SparkPrep</span> — it checks and fixes every technical requirement your printer needs, then hands you a file ready to submit. No rejections. No guessing. Works with <Link to="/library/pick-the-right-printer" className="text-[#D4AF37] underline decoration-[#D4AF37]/40 hover:decoration-[#D4AF37]">Amazon KDP</Link>, <Link to="/library/pick-the-right-printer" className="text-[#D4AF37] underline decoration-[#D4AF37]/40 hover:decoration-[#D4AF37]">IngramSpark</Link>, Barnes &amp; Noble Press, and Lulu.
             </p>
 
             <div className="mt-10 flex flex-wrap gap-3">
@@ -113,7 +113,7 @@ export default function Landing() {
                 SparkPrep was built by Joshua Davis — an author himself. He went through the same thing thousands of first-time self-publishers face every year: submitting his book, getting rejected, trying again, getting rejected again. Eighteen times.
               </p>
               <p className="mt-4 text-lg text-neutral-400 leading-relaxed">
-                The error messages were vague. The fixes didn't hold. <Link to="/specs" className="text-[#D4AF37] underline decoration-[#D4AF37]/40 hover:decoration-[#D4AF37]">Amazon KDP</Link> and <Link to="/specs" className="text-[#D4AF37] underline decoration-[#D4AF37]/40 hover:decoration-[#D4AF37]">IngramSpark</Link> were speaking a technical language he'd never needed to know — and nobody was translating it.
+                The error messages were vague. The fixes didn't hold. <Link to="/library/pick-the-right-printer" className="text-[#D4AF37] underline decoration-[#D4AF37]/40 hover:decoration-[#D4AF37]">Amazon KDP</Link> and <Link to="/library/pick-the-right-printer" className="text-[#D4AF37] underline decoration-[#D4AF37]/40 hover:decoration-[#D4AF37]">IngramSpark</Link> were speaking a technical language he'd never needed to know — and nobody was translating it.
               </p>
               <p className="mt-4 text-lg text-neutral-300 leading-relaxed">
                 So he built the tool he wished had existed. And when he realized thousands of other self-publishing authors were stuck in that exact same loop, he made it available to everyone.
@@ -136,7 +136,7 @@ export default function Landing() {
             <div>
               <h3 className="font-display font-bold text-2xl text-white tracking-tight mb-3">What is a preflight engine?</h3>
               <p>
-                A preflight engine checks your book files — your cover and interior — against the exact technical requirements of your printer before you submit. <Link to="/specs" className="text-[#D4AF37] underline decoration-[#D4AF37]/40 hover:decoration-[#D4AF37]">Amazon KDP</Link>, <Link to="/specs" className="text-[#D4AF37] underline decoration-[#D4AF37]/40 hover:decoration-[#D4AF37]">IngramSpark</Link>, <Link to="/specs" className="text-[#D4AF37] underline decoration-[#D4AF37]/40 hover:decoration-[#D4AF37]">Barnes &amp; Noble Press</Link>, and <Link to="/specs" className="text-[#D4AF37] underline decoration-[#D4AF37]/40 hover:decoration-[#D4AF37]">Lulu</Link> all have specific rules: image resolution, color format, bleed size, spine width, PDF type. If your file breaks any of them, you get rejected — usually with a vague error that tells you nothing useful.
+                A preflight engine checks your book files — your cover and interior — against the exact technical requirements of your printer before you submit. <Link to="/library/pick-the-right-printer" className="text-[#D4AF37] underline decoration-[#D4AF37]/40 hover:decoration-[#D4AF37]">Amazon KDP</Link>, <Link to="/library/pick-the-right-printer" className="text-[#D4AF37] underline decoration-[#D4AF37]/40 hover:decoration-[#D4AF37]">IngramSpark</Link>, <Link to="/library/pick-the-right-printer" className="text-[#D4AF37] underline decoration-[#D4AF37]/40 hover:decoration-[#D4AF37]">Barnes &amp; Noble Press</Link>, and <Link to="/library/pick-the-right-printer" className="text-[#D4AF37] underline decoration-[#D4AF37]/40 hover:decoration-[#D4AF37]">Lulu</Link> all have specific rules: image resolution, color format, bleed size, spine width, PDF type. If your file breaks any of them, you get rejected — usually with a vague error that tells you nothing useful.
               </p>
               <p className="mt-4">SparkPrep is a preflight engine. It catches every one of those problems and fixes them automatically — so your book clears on the first submission.</p>
             </div>
