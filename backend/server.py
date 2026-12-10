@@ -7013,9 +7013,16 @@ async def public_library_list():
 
 @api_router.get("/library/{slug}")
 async def public_library_article(slug: str):
-    for a in _lib.published():
+    all_articles = _lib.published()
+    slug_map = {a["slug"]: a for a in all_articles}
+    for a in all_articles:
         if a["slug"] == slug:
-            return {**_lib.card(a), "body": a["body"], "video_url": a.get("video_url")}
+            related = []
+            for rel_slug in a.get("related", []):
+                if rel_slug in slug_map:
+                    rel = slug_map[rel_slug]
+                    related.append({"slug": rel["slug"], "title": rel["title"], "minutes": rel.get("minutes"), "category_label": _lib.CATEGORIES.get(rel.get("category"), "Library")})
+            return {**_lib.card(a), "body": a["body"], "video_url": a.get("video_url"), "related": related}
     raise HTTPException(status_code=404, detail="Article not found")
 
 app.include_router(api_router)

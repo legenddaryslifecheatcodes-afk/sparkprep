@@ -196,6 +196,46 @@ export default function Landing() {
         </div>
       </section>
 
+      {/* Library Links */}
+      <section className="border-t border-neutral-900 bg-neutral-950">
+        <div className="max-w-4xl mx-auto px-6 py-20">
+          <div className="flex items-end justify-between flex-wrap gap-4">
+            <div>
+              <span className="font-mono-spec text-xs tracking-widest uppercase text-[#D4AF37]">[ Free Guides ]</span>
+              <h2 className="font-display font-black text-3xl md:text-4xl tracking-tighter mt-2">The Self-Publisher's Library</h2>
+            </div>
+            <Link to="/library" className="font-mono-spec text-xs tracking-widest uppercase text-[#D4AF37] flex items-center gap-2 hover:underline">
+              Browse All <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+          </div>
+          <div className="mt-10 grid gap-3 md:grid-cols-2">
+            {[
+              { slug: "pick-the-right-printer",        title: "KDP, IngramSpark, Lulu or B&N Press: which one first?" },
+              { slug: "price-your-book",               title: "How to price your paperback without guessing" },
+              { slug: "book-description-that-sells",   title: "Write a book description that makes people click Buy" },
+              { slug: "first-100-readers",             title: "How to find your first 100 readers before launch day" },
+              { slug: "launch-week-day-by-day",        title: "Your launch week, day by day" },
+              { slug: "finish-your-first-draft",       title: "Finish your first draft: a word-goal plan that actually holds" },
+              { slug: "author-newsletter-what-to-send",title: "Your author email list: what to send every month" },
+              { slug: "get-booked-on-podcasts",        title: "How to get booked on podcasts as a new author" },
+              { slug: "libraries-and-local-bookstores",title: "Get your book into libraries and local bookstores" },
+              { slug: "one-chapter-a-month-of-posts",  title: "Turn one chapter into a month of posts" },
+              { slug: "plan-a-local-book-event",       title: "Plan a local book event people actually show up to" },
+              { slug: "sell-your-book-as-a-holiday-gift", title: "Sell your book as a holiday gift this December" },
+            ].map(({ slug, title }) => (
+              <Link
+                key={slug}
+                to={`/library/${slug}`}
+                className="flex items-start gap-3 border border-neutral-800 px-4 py-3 hover:border-[#D4AF37]/50 hover:bg-[#D4AF37]/5 group"
+              >
+                <span className="text-[#D4AF37] font-mono-spec text-xs mt-0.5 shrink-0">→</span>
+                <span className="text-neutral-300 text-sm leading-snug group-hover:text-white">{title}</span>
+              </Link>
+            ))}
+          </div>
+        </div>
+      </section>
+
       {/* Feature Bento */}
       <section className="border-t border-neutral-900">
         <div className="max-w-7xl mx-auto px-6 py-24">

@@ -1,50 +1,55 @@
 {
- "slug": "author-newsletter-what-to-send",
- "title": "Your author email list: what to send every month",
- "category": "marketing",
- "publish_on": "2026-12-07",
- "minutes": 6,
- "video_url": null,
- "summary": "An email list is the one audience no website can take away from you. A simple monthly plan for what to send, so writing it takes an hour, not a weekend.",
- "body": [
-  {
-   "p": "Social sites decide who sees your posts. Your email list doesn't. When you send a message, it lands in the inbox of every person who asked to hear from you. That's why most working authors call their list the most valuable thing they own."
-  },
-  {
-   "h": "Keep it to one email a month"
-  },
-  {
-   "p": "You don't need to send every week. One good email a month keeps people from forgetting you, and it's a pace you can keep for years. Pick a day, like the first Tuesday, and stick to it."
-  },
-  {
-   "h": "A simple shape for every email"
-  },
-  {
-   "list": [
-    "One short personal update: what you're writing, a small win, a real moment from your week.",
-    "One thing for them: a short story, a behind-the-scenes note, a recipe or tip that fits your book's world.",
-    "One ask: pre-order, leave an honest review, share with a friend, or reply and tell me something."
-   ]
-  },
-  {
-   "tip": "Ask your readers to hit reply. Replies make your emails more likely to land in the inbox instead of spam, and they tell you what your readers care about.",
-   "tip_link": "/register",
-   "tip_link_label": "Get Started Free →"
-  },
-  {
-   "h": "Give people a reason to join"
-  },
-  {
-   "p": "\"Join my newsletter\" is easy to ignore. Offer something small and real instead: a free first chapter, a bonus scene, a printable checklist that fits your topic. Put the sign-up link in your book's back pages, your bio and every post."
-  },
-  {
-   "h": "Write it in your Author Studio first"
-  },
-  {
-   "p": "Draft each month's email as a note in your book folder. Keep a running list of ideas there too, so when the day comes you're picking, not starting from zero."
-  },
-  {
-   "p": "Most free email tools let you start with a small list at no cost. Check each tool's own pricing page before you pick, because limits change."
-  }
- ]
+  "slug": "author-newsletter-what-to-send",
+  "title": "Your author email list: what to send every month",
+  "category": "marketing",
+  "publish_on": "2026-12-07",
+  "minutes": 6,
+  "video_url": null,
+  "summary": "An email list is the one audience no website can take away from you. A simple monthly plan for what to send, so writing it takes an hour, not a weekend.",
+  "body": [
+    {
+      "p": "Social sites decide who sees your posts. Your email list doesn't. When you send a message, it lands in the inbox of every person who asked to hear from you. That's why most working authors call their list the most valuable thing they own."
+    },
+    {
+      "h": "Keep it to one email a month"
+    },
+    {
+      "p": "You don't need to send every week. One good email a month keeps people from forgetting you, and it's a pace you can keep for years. Pick a day, like the first Tuesday, and stick to it."
+    },
+    {
+      "h": "A simple shape for every email"
+    },
+    {
+      "list": [
+        "One short personal update: what you're writing, a small win, a real moment from your week.",
+        "One thing for them: a short story, a behind-the-scenes note, a recipe or tip that fits your book's world.",
+        "One ask: pre-order, leave an honest review, share with a friend, or reply and tell me something."
+      ]
+    },
+    {
+      "tip": "Ask your readers to hit reply. Replies make your emails more likely to land in the inbox instead of spam, and they tell you what your readers care about.",
+      "tip_link": "/register",
+      "tip_link_label": "Get Started Free →"
+    },
+    {
+      "h": "Give people a reason to join"
+    },
+    {
+      "p": "\"Join my newsletter\" is easy to ignore. Offer something small and real instead: a free first chapter, a bonus scene, a printable checklist that fits your topic. Put the sign-up link in your book's back pages, your bio and every post."
+    },
+    {
+      "h": "Write it in your Author Studio first"
+    },
+    {
+      "p": "Draft each month's email as a note in your book folder. Keep a running list of ideas there too, so when the day comes you're picking, not starting from zero."
+    },
+    {
+      "p": "Most free email tools let you start with a small list at no cost. Check each tool's own pricing page before you pick, because limits change."
+    }
+  ],
+  "related": [
+    "first-100-readers",
+    "one-chapter-a-month-of-posts",
+    "get-booked-on-podcasts"
+  ]
 }

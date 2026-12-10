@@ -1,57 +1,62 @@
 {
- "slug": "sell-your-book-as-a-holiday-gift",
- "title": "Sell your book as a holiday gift this December",
- "category": "marketing",
- "publish_on": "2026-12-04",
- "minutes": 7,
- "video_url": null,
- "summary": "December is when people buy books for other people. A short plan for signed copies, gift bundles and simple messages that turn your book into an easy gift.",
- "body": [
-  {
-   "p": "In December, people aren't only shopping for themselves. They're looking for gifts, and a book with a personal note from the author is a gift that feels thoughtful. You can lean into that with a few small moves."
-  },
-  {
-   "h": "Step 1: Order author copies early"
-  },
-  {
-   "p": "If you want to sell signed copies by hand, order your author copies from your printer now. Holiday shipping gets slow. Check your printer's own shipping times on its website instead of guessing, and give yourself extra days."
-  },
-  {
-   "h": "Step 2: Make it a gift, not just a book"
-  },
-  {
-   "list": [
-    "Offer to sign it to the person it's for.",
-    "Add a bookmark or a short handwritten note.",
-    "Bundle two of your books, or your book with a journal or a candle that fits its theme.",
-    "Give a clear price that includes shipping, so nobody has to do math."
-   ]
-  },
-  {
-   "tip": "Keep a simple order list in your Author Studio notes: name, who it's signed to, address, paid, shipped. It saves you from mix-ups when orders stack up.",
-   "tip_link": "/register",
-   "tip_link_label": "Get Access to Author Studio →"
-  },
-  {
-   "h": "Step 3: Tell people who the book is for"
-  },
-  {
-   "p": "Gift buyers think about the person they're buying for. So say it plainly: \"A great gift for the new mom who needs a laugh,\" or \"For the reader in your life who loves a slow-burn mystery.\" Use that line in your posts, your email and your book page."
-  },
-  {
-   "h": "Step 4: Give a last day to order"
-  },
-  {
-   "p": "Pick a last day for signed orders that leaves time to ship before the holiday, and say it in every post that week. A real deadline helps people stop meaning to buy and actually buy."
-  },
-  {
-   "h": "Step 5: Thank every buyer"
-  },
-  {
-   "p": "After the holidays, send each buyer a short thank-you and invite them to your email list. Someone who gave your book as a gift may be the person who tells ten friends about your next one."
-  },
-  {
-   "p": "Track what you sold in your Author Studio Business tab, including what the copies and shipping cost you, so you know what the gift season really earned."
-  }
- ]
+  "slug": "sell-your-book-as-a-holiday-gift",
+  "title": "Sell your book as a holiday gift this December",
+  "category": "marketing",
+  "publish_on": "2026-12-04",
+  "minutes": 7,
+  "video_url": null,
+  "summary": "December is when people buy books for other people. A short plan for signed copies, gift bundles and simple messages that turn your book into an easy gift.",
+  "body": [
+    {
+      "p": "In December, people aren't only shopping for themselves. They're looking for gifts, and a book with a personal note from the author is a gift that feels thoughtful. You can lean into that with a few small moves."
+    },
+    {
+      "h": "Step 1: Order author copies early"
+    },
+    {
+      "p": "If you want to sell signed copies by hand, order your author copies from your printer now. Holiday shipping gets slow. Check your printer's own shipping times on its website instead of guessing, and give yourself extra days."
+    },
+    {
+      "h": "Step 2: Make it a gift, not just a book"
+    },
+    {
+      "list": [
+        "Offer to sign it to the person it's for.",
+        "Add a bookmark or a short handwritten note.",
+        "Bundle two of your books, or your book with a journal or a candle that fits its theme.",
+        "Give a clear price that includes shipping, so nobody has to do math."
+      ]
+    },
+    {
+      "tip": "Keep a simple order list in your Author Studio notes: name, who it's signed to, address, paid, shipped. It saves you from mix-ups when orders stack up.",
+      "tip_link": "/register",
+      "tip_link_label": "Get Access to Author Studio →"
+    },
+    {
+      "h": "Step 3: Tell people who the book is for"
+    },
+    {
+      "p": "Gift buyers think about the person they're buying for. So say it plainly: \"A great gift for the new mom who needs a laugh,\" or \"For the reader in your life who loves a slow-burn mystery.\" Use that line in your posts, your email and your book page."
+    },
+    {
+      "h": "Step 4: Give a last day to order"
+    },
+    {
+      "p": "Pick a last day for signed orders that leaves time to ship before the holiday, and say it in every post that week. A real deadline helps people stop meaning to buy and actually buy."
+    },
+    {
+      "h": "Step 5: Thank every buyer"
+    },
+    {
+      "p": "After the holidays, send each buyer a short thank-you and invite them to your email list. Someone who gave your book as a gift may be the person who tells ten friends about your next one."
+    },
+    {
+      "p": "Track what you sold in your Author Studio Business tab, including what the copies and shipping cost you, so you know what the gift season really earned."
+    }
+  ],
+  "related": [
+    "plan-a-local-book-event",
+    "price-your-book",
+    "book-description-that-sells"
+  ]
 }

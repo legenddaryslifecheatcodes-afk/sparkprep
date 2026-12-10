@@ -95,6 +95,30 @@ export default function LibraryArticle() {
               <ArticleBody blocks={article.body} />
             </div>
 
+            {/* Related Articles */}
+            {article.related && article.related.length > 0 && (
+              <div className="mt-16">
+                <span className="font-mono-spec text-xs tracking-widest uppercase text-neutral-500">[ Read Next ]</span>
+                <div className="mt-4 grid gap-3 sm:grid-cols-3">
+                  {article.related.map((rel) => (
+                    <Link
+                      key={rel.slug}
+                      to={`/library/${rel.slug}`}
+                      className="border border-neutral-800 px-4 py-4 hover:border-[#D4AF37]/50 hover:bg-[#D4AF37]/5 group"
+                    >
+                      <span className="font-mono-spec text-xs tracking-widest uppercase text-neutral-600 group-hover:text-[#D4AF37]">{rel.category_label}</span>
+                      <p className="mt-2 text-sm text-neutral-300 leading-snug group-hover:text-white">{rel.title}</p>
+                      {rel.minutes && (
+                        <span className="mt-3 flex items-center gap-1 font-mono-spec text-xs text-neutral-600">
+                          <Clock className="w-3 h-3" /> {rel.minutes} min
+                        </span>
+                      )}
+                    </Link>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* CTA */}
             <div className="mt-16 border border-[#D4AF37]/30 bg-[#D4AF37]/5 p-8">
               <span className="font-mono-spec text-xs tracking-widest uppercase text-[#D4AF37]">[ Ready to prep your files? ]</span>

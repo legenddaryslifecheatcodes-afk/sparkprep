@@ -1,47 +1,52 @@
 {
- "slug": "libraries-and-local-bookstores",
- "title": "Get your book into libraries and local bookstores",
- "category": "marketing",
- "publish_on": "2026-12-09",
- "minutes": 7,
- "video_url": null,
- "summary": "Local libraries and independent bookstores are often happy to help a local author. How to ask, what to bring, and how printer choice affects whether a store can order your book.",
- "body": [
-  {
-   "p": "Your hometown library and the independent bookstore down the street are some of the best friends a new author can have. Many of them like supporting local writers. You just have to ask the right way."
-  },
-  {
-   "h": "Start with the library"
-  },
-  {
-   "list": [
-    "Ask at the front desk who handles adding new books, often called collection development or acquisitions.",
-    "Many libraries have a form for suggesting a book. Fill it out and ask friends who have library cards to suggest it too.",
-    "Offer to donate a copy, and ask if they'd host a short reading or talk."
-   ]
-  },
-  {
-   "h": "Then the bookstore"
-  },
-  {
-   "p": "Call or visit on a slow weekday, not a Saturday. Ask for the owner or the book buyer. Bring one copy of your book and a one-page sheet with the cover, a two-line description, the price, the ISBN and how the store can order it."
-  },
-  {
-   "h": "Know how stores order books"
-  },
-  {
-   "p": "Most bookstores order through book wholesalers, not straight from Amazon. Books printed through a service that offers wider distribution, such as IngramSpark, can show up in the catalogs many stores use. Check your printer's own help pages to see where your book is listed and what discount and return settings you chose, since stores look at both."
-  },
-  {
-   "tip": "If a store won't order it, ask if they take local books on consignment: you leave a few copies, they sell them, and you split the money. Write down the terms and keep a copy in your Author Studio notes.",
-   "tip_link": "/register",
-   "tip_link_label": "Get Access to Author Studio →"
-  },
-  {
-   "h": "Follow up and say thank you"
-  },
-  {
-   "p": "A short thank-you note goes a long way. If they stock your book, post a photo of it on their shelf and tag the store. Stores remember authors who send customers their way."
-  }
- ]
+  "slug": "libraries-and-local-bookstores",
+  "title": "Get your book into libraries and local bookstores",
+  "category": "marketing",
+  "publish_on": "2026-12-09",
+  "minutes": 7,
+  "video_url": null,
+  "summary": "Local libraries and independent bookstores are often happy to help a local author. How to ask, what to bring, and how printer choice affects whether a store can order your book.",
+  "body": [
+    {
+      "p": "Your hometown library and the independent bookstore down the street are some of the best friends a new author can have. Many of them like supporting local writers. You just have to ask the right way."
+    },
+    {
+      "h": "Start with the library"
+    },
+    {
+      "list": [
+        "Ask at the front desk who handles adding new books, often called collection development or acquisitions.",
+        "Many libraries have a form for suggesting a book. Fill it out and ask friends who have library cards to suggest it too.",
+        "Offer to donate a copy, and ask if they'd host a short reading or talk."
+      ]
+    },
+    {
+      "h": "Then the bookstore"
+    },
+    {
+      "p": "Call or visit on a slow weekday, not a Saturday. Ask for the owner or the book buyer. Bring one copy of your book and a one-page sheet with the cover, a two-line description, the price, the ISBN and how the store can order it."
+    },
+    {
+      "h": "Know how stores order books"
+    },
+    {
+      "p": "Most bookstores order through book wholesalers, not straight from Amazon. Books printed through a service that offers wider distribution, such as IngramSpark, can show up in the catalogs many stores use. Check your printer's own help pages to see where your book is listed and what discount and return settings you chose, since stores look at both."
+    },
+    {
+      "tip": "If a store won't order it, ask if they take local books on consignment: you leave a few copies, they sell them, and you split the money. Write down the terms and keep a copy in your Author Studio notes.",
+      "tip_link": "/register",
+      "tip_link_label": "Get Access to Author Studio →"
+    },
+    {
+      "h": "Follow up and say thank you"
+    },
+    {
+      "p": "A short thank-you note goes a long way. If they stock your book, post a photo of it on their shelf and tag the store. Stores remember authors who send customers their way."
+    }
+  ],
+  "related": [
+    "plan-a-local-book-event",
+    "price-your-book",
+    "pick-the-right-printer"
+  ]
 }
