@@ -236,6 +236,95 @@ export default function Landing() {
         </div>
       </section>
 
+      {/* Fix Guides */}
+      <section className="border-t border-neutral-900 bg-black">
+        <div className="max-w-4xl mx-auto px-6 py-20">
+          <div className="flex items-end justify-between flex-wrap gap-4">
+            <div>
+              <span className="font-mono-spec text-xs tracking-widest uppercase text-[#D4AF37]">[ Step-by-Step Fix Guides ]</span>
+              <h2 className="font-display font-black text-3xl md:text-4xl tracking-tighter mt-2">63 Free Guides for Self-Publishers</h2>
+              <p className="mt-3 text-neutral-400 text-sm max-w-xl">Every rejection reason from KDP, IngramSpark, B&amp;N Press and Lulu — explained and fixed.</p>
+            </div>
+            <a href="/guides/" className="font-mono-spec text-xs tracking-widest uppercase text-[#D4AF37] flex items-center gap-2 hover:underline shrink-0">
+              Browse All <ArrowRight className="w-3.5 h-3.5" />
+            </a>
+          </div>
+
+          <div className="mt-10 space-y-8">
+            {[
+              {
+                label: "Your First Book",
+                guides: [
+                  { slug: "what-is-bleed-in-book-printing", title: "What is bleed in book printing?" },
+                  { slug: "what-is-preflight-first-time-authors", title: "What is preflight? A guide for first-time authors" },
+                  { slug: "what-is-dpi-for-book-printing", title: "What is DPI for book printing?" },
+                  { slug: "what-is-an-isbn-number", title: "What is an ISBN number?" },
+                  { slug: "do-i-need-an-isbn-to-self-publish", title: "Do I need an ISBN to self-publish?" },
+                  { slug: "how-to-format-a-book-interior-for-print", title: "How to format a book interior for print" },
+                  { slug: "kdp-trim-sizes-which-book-size-to-choose", title: "KDP trim sizes: which book size to choose" },
+                  { slug: "what-is-a-proof-copy", title: "What is a proof copy?" },
+                ],
+              },
+              {
+                label: "Cover & Spine",
+                guides: [
+                  { slug: "fix-cover-bleed-error", title: "Fix cover bleed error" },
+                  { slug: "fix-cover-wrong-size", title: "Fix cover wrong size" },
+                  { slug: "fix-spine-text-too-wide", title: "Fix spine text too wide" },
+                  { slug: "fix-cover-text-too-close-to-edge", title: "Fix cover text too close to edge" },
+                  { slug: "book-cover-barcode-placement", title: "Book cover barcode placement guide" },
+                  { slug: "fix-cover-after-page-count-change", title: "Fix cover after page count change" },
+                  { slug: "fix-isbn-mismatch-on-cover", title: "Fix ISBN mismatch on cover" },
+                  { slug: "why-ingramspark-rejects-covers", title: "Why IngramSpark rejects covers" },
+                ],
+              },
+              {
+                label: "Interior & Formatting",
+                guides: [
+                  { slug: "fix-kdp-margin-error", title: "Fix KDP margin error" },
+                  { slug: "fix-font-not-embedded", title: "Fix font not embedded" },
+                  { slug: "fix-pdf-page-size-mismatch", title: "Fix PDF page size mismatch" },
+                  { slug: "export-print-ready-pdf-from-word", title: "Export a print-ready PDF from Word" },
+                  { slug: "fix-google-docs-pdf-for-print", title: "Fix Google Docs PDF for print" },
+                  { slug: "fix-ingramspark-interior-safety-area", title: "Fix IngramSpark interior safety area" },
+                  { slug: "fix-low-resolution-images", title: "Fix low resolution images in PDF" },
+                  { slug: "rgb-vs-cmyk-book-cover", title: "RGB vs CMYK: what it means for your book cover" },
+                ],
+              },
+              {
+                label: "Platform Specifics",
+                guides: [
+                  { slug: "barnes-and-noble-self-publishing", title: "Barnes & Noble Press: complete guide" },
+                  { slug: "self-publishing-on-amazon-pros-and-cons", title: "Self-publishing on Amazon: pros and cons" },
+                  { slug: "kdp-vs-ingramspark-vs-lulu-file-rules", title: "KDP vs IngramSpark vs Lulu file rules" },
+                  { slug: "what-is-pdf-x-1a", title: "What is PDF/X-1a and why it matters" },
+                  { slug: "ingramspark-promo-code-and-fees", title: "IngramSpark promo code and fees" },
+                  { slug: "kdp-paperback-cover-requirements", title: "KDP paperback cover requirements" },
+                  { slug: "sparkprep-vs-hiring-a-freelancer", title: "SparkPrep vs hiring a freelancer" },
+                  { slug: "sparkprep-vs-vellum-atticus", title: "SparkPrep vs Vellum and Atticus" },
+                ],
+              },
+            ].map(({ label, guides }) => (
+              <div key={label}>
+                <span className="font-mono-spec text-xs tracking-widest uppercase text-neutral-500">[ {label} ]</span>
+                <div className="mt-3 grid gap-2 md:grid-cols-2">
+                  {guides.map(({ slug, title }) => (
+                    <a
+                      key={slug}
+                      href={`/guides/${slug}/`}
+                      className="flex items-start gap-3 border border-neutral-800 px-4 py-3 hover:border-[#D4AF37]/50 hover:bg-[#D4AF37]/5 group"
+                    >
+                      <span className="text-[#D4AF37] font-mono-spec text-xs mt-0.5 shrink-0">→</span>
+                      <span className="text-neutral-300 text-sm leading-snug group-hover:text-white">{title}</span>
+                    </a>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
       {/* Feature Bento */}
       <section className="border-t border-neutral-900">
         <div className="max-w-7xl mx-auto px-6 py-24">

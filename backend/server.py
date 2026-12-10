@@ -7122,6 +7122,78 @@ async def robots_txt():
 async def indexnow_key():
     return "86267415bf334d7289864ae5aacf9c36"
 
+_GUIDE_SLUGS = [
+    # Start Here: Your First Book
+    "how-to-format-a-book-interior-for-print",
+    "why-ingramspark-rejects-covers",
+    "kdp-paperback-cover-requirements",
+    "how-to-write-a-book-description",
+    "best-fonts-for-printing-a-book",
+    "copyright-page-for-self-published-book",
+    "what-is-a-proof-copy",
+    "why-pdf-pictures-print-blurry",
+    "ebook-vs-paperback-vs-hardcover-first-book",
+    "childrens-book-size-and-cover-guide",
+    "how-to-self-publish-a-poetry-book",
+    "what-is-bleed-in-book-printing",
+    "kdp-trim-sizes-which-book-size-to-choose",
+    "do-i-need-an-isbn-to-self-publish",
+    "ebook-cover-size-kindle",
+    "what-is-an-isbn-number",
+    "what-is-dpi-for-book-printing",
+    "what-is-preflight-first-time-authors",
+    # Cover & Spine
+    "fix-cover-after-page-count-change",
+    "fix-cover-in-separate-files",
+    "fix-dust-jacket-wrong-size",
+    "fix-hardcover-case-laminate-cover-size",
+    "fix-template-elements-on-cover",
+    "fix-text-on-dust-jacket-fold",
+    "fix-spine-text-not-allowed",
+    "fix-cover-wrong-size",
+    "fix-cover-text-too-close-to-edge",
+    "fix-cover-bleed-error",
+    "fix-isbn-mismatch-on-cover",
+    "fix-spine-text-too-wide",
+    "book-cover-barcode-placement",
+    # Interior Formatting
+    "fix-google-docs-pdf-for-print",
+    "fix-kdp-bleed-setting-mismatch",
+    "fix-lulu-barnes-noble-interior-margins",
+    "export-print-ready-pdf-from-word",
+    "fix-font-licensing-error",
+    "fix-font-not-embedded",
+    "fix-ingramspark-interior-safety-area",
+    "fix-kdp-margin-error",
+    "fix-pdf-page-size-mismatch",
+    "word-page-count-vs-pdf-page-count",
+    # Color & Resolution
+    "fix-missing-output-intent-icc-profile",
+    "fix-canva-pdf-rgb-rich-black",
+    "rgb-vs-cmyk-book-cover",
+    "fix-rgb-in-black-and-white-interior",
+    "fix-ink-coverage-240",
+    "fix-low-resolution-images",
+    "fix-transparency-and-layers-in-pdf",
+    # Platform Specifics
+    "fix-bind-type-does-not-match-metadata",
+    "fix-pdf-could-not-be-processed",
+    "fix-page-count-too-low-or-high",
+    "fix-cover-jpg-png-not-pdf",
+    "fix-duplicate-barcode-on-cover",
+    "barnes-and-noble-self-publishing",
+    "ingramspark-promo-code-and-fees",
+    "self-publishing-on-amazon-pros-and-cons",
+    "what-is-pdf-x-1a",
+    "white-vs-cream-paper-spine-width",
+    "fix-pdf-not-pdf-x1a",
+    "kdp-vs-ingramspark-vs-lulu-file-rules",
+    # Compare Your Options
+    "sparkprep-vs-hiring-a-freelancer",
+    "sparkprep-vs-reedsy",
+    "sparkprep-vs-vellum-atticus",
+]
+
 @app.get("/sitemap.xml", response_class=Response)
 async def sitemap_xml():
     from author_studio import library as _lib_sm
@@ -7130,6 +7202,7 @@ async def sitemap_xml():
         ("pricing", "monthly", "0.8"),
         ("specs", "monthly", "0.7"),
         ("library", "weekly", "0.9"),
+        ("guides", "weekly", "0.9"),
         ("audit", "weekly", "0.8"),
     ]
     urls = []
@@ -7138,6 +7211,9 @@ async def sitemap_xml():
         urls.append(f"  <url><loc>{loc}</loc><changefreq>{freq}</changefreq><priority>{priority}</priority></url>")
     for article in _lib_sm.published():
         loc = f"{SITE_DOMAIN}/library/{article['slug']}"
+        urls.append(f"  <url><loc>{loc}</loc><changefreq>monthly</changefreq><priority>0.8</priority></url>")
+    for slug in _GUIDE_SLUGS:
+        loc = f"{SITE_DOMAIN}/guides/{slug}/"
         urls.append(f"  <url><loc>{loc}</loc><changefreq>monthly</changefreq><priority>0.8</priority></url>")
     xml = '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
     xml += "\n".join(urls)
