@@ -40,7 +40,9 @@
    "p": "About 10 minutes on why you wrote the book, a 5-minute reading, then questions and signing. Practice the reading out loud. Leave people wanting more, not checking their phones."
   },
   {
-   "tip": "Bring more books than you think, a simple way to take card payments, and an email sign-up sheet. The sign-up sheet may be worth more than the night's sales."
+   "tip": "Bring more books than you think, a simple way to take card payments, and an email sign-up sheet. The sign-up sheet may be worth more than the night's sales.",
+   "tip_link": "/register",
+   "tip_link_label": "Get Started Free →"
   },
   {
    "h": "Step 5: Use the night after it's over"

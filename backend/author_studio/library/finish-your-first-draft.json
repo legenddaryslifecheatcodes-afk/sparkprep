@@ -45,7 +45,9 @@
    "p": "Upload your manuscript to your book's Manuscript folder at the end of each week. Every upload is kept as its own version, so you can always go back if a big change doesn't work out."
   },
   {
-   "tip": "Tell one person your goal and your finish date. Being accountable to someone doubles the odds you keep going."
+   "tip": "Tell one person your goal and your finish date. Being accountable to someone doubles the odds you keep going.",
+   "tip_link": "/register",
+   "tip_link_label": "Get Started Free →"
   }
  ]
 }

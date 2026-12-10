@@ -28,7 +28,9 @@
    ]
   },
   {
-   "tip": "Keep a simple order list in your Author Studio notes: name, who it's signed to, address, paid, shipped. It saves you from mix-ups when orders stack up."
+   "tip": "Keep a simple order list in your Author Studio notes: name, who it's signed to, address, paid, shipped. It saves you from mix-ups when orders stack up.",
+   "tip_link": "/register",
+   "tip_link_label": "Get Access to Author Studio →"
   },
   {
    "h": "Step 3: Tell people who the book is for"

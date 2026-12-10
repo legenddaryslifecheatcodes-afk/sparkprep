@@ -41,7 +41,9 @@
    "p": "Color printing costs much more per page. Many children's book authors keep the page count low, use a smaller size, or offer a paperback and a hardcover at two prices so families can choose."
   },
   {
-   "tip": "Write down every cost you pay for this book (editing, cover, ISBN, proof copies, ads) in the Author Studio tracker. Knowing your real costs is how you know when the book has paid for itself."
+   "tip": "Write down every cost you pay for this book (editing, cover, ISBN, proof copies, ads) in the Author Studio tracker. Knowing your real costs is how you know when the book has paid for itself.",
+   "tip_link": "/register",
+   "tip_link_label": "Get Access to Author Studio →"
   }
  ]
 }

@@ -27,7 +27,9 @@
    ]
   },
   {
-   "tip": "Ask your readers to hit reply. Replies make your emails more likely to land in the inbox instead of spam, and they tell you what your readers care about."
+   "tip": "Ask your readers to hit reply. Replies make your emails more likely to land in the inbox instead of spam, and they tell you what your readers care about.",
+   "tip_link": "/register",
+   "tip_link_label": "Get Started Free →"
   },
   {
    "h": "Give people a reason to join"

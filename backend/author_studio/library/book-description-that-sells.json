@@ -46,7 +46,9 @@
    ]
   },
   {
-   "tip": "Use the Book description template in the Author Studio. It sets up these five parts for you inside your book's notes."
+   "tip": "Use the Book description template in the Author Studio. It sets up these five parts for you inside your book's notes.",
+   "tip_link": "/register",
+   "tip_link_label": "Get Access to Author Studio →"
   },
   {
    "h": "Test it in two minutes"
