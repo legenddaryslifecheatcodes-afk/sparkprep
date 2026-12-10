@@ -23,7 +23,7 @@ import bcrypt
 import jwt
 import stripe
 from fastapi import FastAPI, APIRouter, HTTPException, Depends, Request, Response, UploadFile, File, Form
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse, PlainTextResponse
 from starlette.background import BackgroundTask
 from starlette.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -7103,6 +7103,35 @@ async def on_shutdown():
         stop_brain_scheduler()
     if client is not None:
         client.close()
+
+
+SITE_DOMAIN = os.environ.get("SITE_DOMAIN", "https://sparkprep.legenddary.com")
+
+@app.get("/robots.txt", response_class=PlainTextResponse)
+async def robots_txt():
+    return f"User-agent: *\nAllow: /\nSitemap: {SITE_DOMAIN}/sitemap.xml\n"
+
+@app.get("/sitemap.xml", response_class=Response)
+async def sitemap_xml():
+    from author_studio import library as _lib_sm
+    static_pages = [
+        ("", "weekly", "1.0"),
+        ("pricing", "monthly", "0.8"),
+        ("specs", "monthly", "0.7"),
+        ("library", "weekly", "0.9"),
+        ("audit", "weekly", "0.8"),
+    ]
+    urls = []
+    for path, freq, priority in static_pages:
+        loc = f"{SITE_DOMAIN}/{path}".rstrip("/")
+        urls.append(f"  <url><loc>{loc}</loc><changefreq>{freq}</changefreq><priority>{priority}</priority></url>")
+    for article in _lib_sm.published():
+        loc = f"{SITE_DOMAIN}/library/{article['slug']}"
+        urls.append(f"  <url><loc>{loc}</loc><changefreq>monthly</changefreq><priority>0.8</priority></url>")
+    xml = '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+    xml += "\n".join(urls)
+    xml += "\n</urlset>"
+    return Response(content=xml, media_type="application/xml")
 
 
 if __name__ == "__main__":
