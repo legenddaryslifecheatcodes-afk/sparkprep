@@ -7142,6 +7142,8 @@ _GUIDE_SLUGS = [
     "what-is-an-isbn-number",
     "what-is-dpi-for-book-printing",
     "what-is-preflight-first-time-authors",
+    "what-is-typesetting",
+    "what-is-kerning",
     # Cover & Spine
     "fix-cover-after-page-count-change",
     "fix-cover-in-separate-files",
@@ -7167,6 +7169,7 @@ _GUIDE_SLUGS = [
     "fix-kdp-margin-error",
     "fix-pdf-page-size-mismatch",
     "word-page-count-vs-pdf-page-count",
+    "what-is-a-running-head",
     # Color & Resolution
     "fix-missing-output-intent-icc-profile",
     "fix-canva-pdf-rgb-rich-black",
@@ -7188,6 +7191,7 @@ _GUIDE_SLUGS = [
     "white-vs-cream-paper-spine-width",
     "fix-pdf-not-pdf-x1a",
     "kdp-vs-ingramspark-vs-lulu-file-rules",
+    "createspace-is-now-kdp",
     # Compare Your Options
     "sparkprep-vs-hiring-a-freelancer",
     "sparkprep-vs-reedsy",
