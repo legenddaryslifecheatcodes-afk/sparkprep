@@ -7118,6 +7118,10 @@ SITE_DOMAIN = os.environ.get("SITE_DOMAIN", "https://sparkprep.legenddary.com")
 async def robots_txt():
     return f"User-agent: *\nAllow: /\nSitemap: {SITE_DOMAIN}/sitemap.xml\n"
 
+@app.get("/86267415bf334d7289864ae5aacf9c36.txt", response_class=PlainTextResponse)
+async def indexnow_key():
+    return "86267415bf334d7289864ae5aacf9c36"
+
 @app.get("/sitemap.xml", response_class=Response)
 async def sitemap_xml():
     from author_studio import library as _lib_sm
