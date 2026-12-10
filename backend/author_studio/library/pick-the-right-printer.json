@@ -46,7 +46,9 @@
    ]
   },
   {
-   "tip": "Every printer sizes covers a little differently. The spine width changes with page count and paper. Size each cover for each printer separately, and run your files through the Legenddary SparkPrep check before you upload anywhere."
+   "tip": "Every printer sizes covers a little differently. The spine width changes with page count and paper. Size each cover for each printer separately, and run your files through the Legenddary SparkPrep check before you upload anywhere.",
+   "tip_link": "/audit",
+   "tip_link_label": "Run the SparkPrep Check →"
   }
  ]
 }

@@ -27,6 +27,11 @@ function ArticleBody({ blocks }) {
           <div key={i} className="border border-[#D4AF37]/30 bg-[#D4AF37]/5 p-5">
             <span className="font-mono-spec text-xs tracking-widest uppercase text-[#D4AF37]">[ Tip ]</span>
             <p className="mt-2 text-neutral-300">{block.tip}</p>
+            {block.tip_link && (
+              <Link to={block.tip_link} className="mt-4 inline-flex items-center gap-2 font-mono-spec text-xs tracking-widest uppercase text-[#D4AF37] border border-[#D4AF37]/50 px-4 py-2 hover:bg-[#D4AF37]/10">
+                {block.tip_link_label || "Try SparkPrep →"}
+              </Link>
+            )}
           </div>
         );
         return null;
