@@ -11,7 +11,8 @@ One cycle:
      report, and sends feedback back to Marketing. The next cycle starts from that feedback.
   7. The Second Brain writes an oversight report. A scheduled job also writes 2 daily reports.
 
-Every agent call uses Claude when ANTHROPIC_API_KEY is set; otherwise the rules engine
+Every agent call uses the built-in rules engine by default. Claude is optional and only
+used when SB_USE_CLAUDE=1 and ANTHROPIC_API_KEY are set; otherwise the rules engine
 produces data-derived output, so the loop never fakes numbers.
 
 The rest of the old single file now lives in core.py (context, rules, persistence),

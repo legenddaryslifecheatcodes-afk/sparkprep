@@ -1,7 +1,8 @@
-"""Claude client for the Second Brain agents.
+"""Optional Claude client for the Second Brain agents.
 
-Reuses the backend's existing ANTHROPIC_API_KEY. If the key is missing or a call
-fails, callers fall back to the rules engine, so the loop still runs on real data.
+Claude is OFF by default: the loop uses the built-in rules engine and makes no
+Claude calls. To turn Claude on, set SB_USE_CLAUDE=1 and ANTHROPIC_API_KEY.
+If a call fails, callers fall back to the rules engine, so the loop still runs.
 """
 from __future__ import annotations
 
@@ -20,6 +21,8 @@ class LLMUnavailable(Exception):
 
 def llm_configured() -> bool:
     if os.environ.get("SB_DISABLE_LLM", "0") == "1":
+        return False
+    if os.environ.get("SB_USE_CLAUDE", "0") != "1":
         return False
     return bool(os.environ.get("ANTHROPIC_API_KEY"))
 
@@ -52,7 +55,7 @@ def parse_json(text: str) -> dict:
 
 async def complete_json(system: str, user: str, max_tokens: int = 1800) -> dict:
     if not llm_configured():
-        raise LLMUnavailable("ANTHROPIC_API_KEY is not set")
+        raise LLMUnavailable("Claude is turned off (set SB_USE_CLAUDE=1 and ANTHROPIC_API_KEY to turn it on)")
     import httpx
 
     payload = {
