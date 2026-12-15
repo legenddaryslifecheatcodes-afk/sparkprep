@@ -16,9 +16,11 @@ Authentication:
     Fails closed: 503 if BRAIN_API_KEY is not set, 401 if key is wrong or missing.
 """
 
+import asyncio
 import hmac
 import logging
 import os
+import sys
 from datetime import datetime, timezone
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -32,7 +34,8 @@ brain_router = APIRouter(prefix="/brain", tags=["brain"])
 _scheduler: AsyncIOScheduler | None = None
 
 # Products that represent subscription payments (all tiers).
-_SUBSCRIPTION_TIERS = {"author", "creator_pro", "publisher", "studio", "member"}
+# Current pricing writes product="subscription" (plan "member"); the tier names are kept for older sales.
+_SUBSCRIPTION_TIERS = {"author", "creator_pro", "publisher", "studio", "member", "subscription"}
 
 
 # ---------------------------------------------------------------------------
@@ -334,6 +337,7 @@ def start_brain_scheduler():
     _scheduler.add_job(_hourly_heartbeat, "interval", hours=1, id="brain_heartbeat")
     _scheduler.start()
     logger.info("brain scheduler started (hourly heartbeat)")
+    _start_second_brain_on_startup()
 
 
 def stop_brain_scheduler():
@@ -343,3 +347,66 @@ def stop_brain_scheduler():
         _scheduler.shutdown(wait=False)
         _scheduler = None
         logger.info("brain scheduler stopped")
+    _stop_second_brain()
+
+
+# ---------------------------------------------------------------------------
+# AI Second Brain (second_brain/): 20 agents + overseer.
+# server.py imports this file, so the Second Brain mounts its routes here
+# before the app starts, and starts/stops with the brain scheduler above.
+# ---------------------------------------------------------------------------
+
+def _second_brain_module():
+    try:
+        import second_brain       # noqa: PLC0415
+        return second_brain
+    except Exception as exc:
+        logger.warning("second_brain not loaded: %s", exc)
+        return None
+
+
+def _mount_second_brain() -> None:
+    """Add /api/second-brain routes to the server's api_router while it is still being built."""
+    srv = sys.modules.get("server")
+    sb = _second_brain_module()
+    if srv is None or sb is None:
+        return
+    try:
+        router = sb.build_router(db=srv.db, get_current_user=srv.get_current_user, is_admin_user=srv.is_admin_user)
+        srv.api_router.include_router(router)
+        logger.info("second_brain router mounted")
+    except Exception as exc:
+        logger.warning("second_brain router not mounted: %s", exc)
+
+
+async def _start_second_brain(db) -> None:
+    sb = _second_brain_module()
+    if sb is None:
+        return
+    try:
+        await sb.ensure_ready(db)       # seed the 20 agents + overseer
+        sb.start_scheduler(db)          # loop every SB_CYCLE_MINUTES + 2 daily brain reports
+    except Exception as exc:
+        logger.warning("second_brain scheduler not started: %s", exc)
+
+
+def _start_second_brain_on_startup() -> None:
+    srv = sys.modules.get("server")
+    if srv is None or getattr(srv, "client", None) is None:
+        return          # in-memory local runs have no real database to work on
+    try:
+        asyncio.get_running_loop().create_task(_start_second_brain(srv.db))
+    except RuntimeError:
+        logger.warning("second_brain scheduler skipped: no running event loop")
+
+
+def _stop_second_brain() -> None:
+    sb = _second_brain_module()
+    if sb is not None:
+        try:
+            sb.stop_scheduler()
+        except Exception as exc:
+            logger.warning("second_brain scheduler not stopped: %s", exc)
+
+
+_mount_second_brain()
