@@ -4,7 +4,8 @@ Wired through brain_api.py (which server.py imports):
   - build_router(db, get_current_user, is_admin_user) -> mounted under /api/second-brain
   - ensure_ready(db) / start_scheduler(db) on startup, stop_scheduler() on shutdown
 """
-from .api import build_router
+from .api import build_router as _build_router
+from .seo_api import build_seo_router
 from .orchestrator import (
     collect_metrics,
     ensure_ready,
@@ -16,6 +17,13 @@ from .orchestrator import (
     stop_scheduler,
 )
 from .org import AGENTS, TEAM_SIZE, TEAMS
+
+
+def build_router(db, get_current_user, is_admin_user):
+    """Base Second Brain routes plus owner-only SEO connection routes."""
+    router = _build_router(db, get_current_user, is_admin_user)
+    router.include_router(build_seo_router(db, get_current_user, is_admin_user))
+    return router
 
 __all__ = [
     "AGENTS", "TEAM_SIZE", "TEAMS",

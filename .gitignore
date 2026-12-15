@@ -25,6 +25,10 @@ coverage/
 backend/uploads/
 backend/exports/
 
+# Owner-page SEO secrets (saved under DATA_DIR)
+seo_credentials.json
+seo_credentials.json.tmp
+
 # Logs and local junk
 *.log
 npm-debug.log*

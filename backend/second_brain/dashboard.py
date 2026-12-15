@@ -46,6 +46,21 @@ DASHBOARD_HTML = r"""<!doctype html>
   ul { margin:4px 0 8px 18px; padding:0; }
   .msg { color:var(--gold); font-size:13px; }
   a { color:var(--blue); }
+  #seoSection h2 { flex-wrap:wrap; }
+  .pill.pending { background:#5b3b12; color:#fde68a; }
+  .seoform { display:grid; gap:10px; max-width:820px; }
+  .seoform label { display:block; font-weight:600; margin-bottom:4px; }
+  .seoform input[type=text], .seoform input[type=password], .seoform input[type=file] { width:100%; max-width:560px; background:#0f1629; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:8px; font:inherit; }
+  .seoform input[type=file] { padding:6px 8px; }
+  .seoform input[type=file]::file-selector-button { background:var(--gold); color:#1a1300; border:0; border-radius:6px; padding:7px 10px; font-weight:700; margin-right:10px; cursor:pointer; }
+  .seoform .hint { color:var(--muted); font-size:12px; margin-top:3px; }
+  .seoactions { display:flex; gap:8px; flex-wrap:wrap; margin-top:4px; }
+  .seoStatus { margin:4px 0 12px; font-size:13px; }
+  .seoResult { margin-top:10px; font-size:13px; }
+  @media (max-width:600px) {
+    .seoactions button { min-height:40px; flex:1 1 auto; }
+    .seoform input[type=text], .seoform input[type=password] { font-size:16px; }
+  }
 </style>
 </head>
 <body>
@@ -62,6 +77,41 @@ DASHBOARD_HTML = r"""<!doctype html>
 <main>
   <div id="error" class="msg"></div>
   <div class="cards" id="cards"></div>
+
+  <section id="seoSection" style="display:none">
+    <h2>SEO connections <span class="tag">Owner only &middot; read-only Google Search Console and Bing Webmaster</span></h2>
+    <div id="seoStatus" class="seoStatus muted">Loading...</div>
+    <div class="seoform">
+      <div>
+        <label for="seoGscFile">Google service-account JSON file</label>
+        <input id="seoGscFile" type="file" accept=".json,application/json">
+        <div class="hint">Upload the JSON key. It stays on the server and is never shown again. Add the service-account email as a Restricted user in Search Console.</div>
+        <div id="seoGscFileNote" class="hint"></div>
+      </div>
+      <div>
+        <label for="seoGscSite">Search Console property</label>
+        <input id="seoGscSite" type="text" placeholder="sc-domain:sparkprep.legenddary.com">
+        <div class="hint">Use the exact property. Leave blank to let the tool try the domain property, then the URL prefix.</div>
+      </div>
+      <div>
+        <label for="seoBingKey">Bing Webmaster API key</label>
+        <input id="seoBingKey" type="password" autocomplete="new-password" placeholder="Paste the key here">
+        <div class="hint">The saved key is hidden. Leave this blank to keep the saved key.</div>
+      </div>
+      <div>
+        <label for="seoBingSite">Bing site URL</label>
+        <input id="seoBingSite" type="text" placeholder="https://sparkprep.legenddary.com/">
+      </div>
+      <div class="seoactions">
+        <button id="seoTestBtn" class="alt" type="button">Test connections</button>
+        <button id="seoSaveBtn" type="button">Save</button>
+        <button id="seoClearBtn" class="alt" type="button">Remove saved settings</button>
+      </div>
+      <div class="hint">Remove saved settings deletes the saved Google JSON, Bing key and site URLs from this page. Server defaults apply again.</div>
+      <div id="seoMsg" class="msg"></div>
+      <div id="seoResult" class="seoResult"></div>
+    </div>
+  </section>
 
   <div class="grid2">
     <section>
@@ -187,6 +237,137 @@ async function loadVaultAndLeads(d) {
   }
 }
 
+let seoGscJson = '';
+
+function seoPayload() {
+  return {
+    gsc_json: seoGscJson,
+    gsc_site_url: (document.getElementById('seoGscSite').value || '').trim(),
+    bing_api_key: (document.getElementById('seoBingKey').value || '').trim(),
+    bing_site_url: (document.getElementById('seoBingSite').value || '').trim()
+  };
+}
+
+function seoResultHtml(d) {
+  const rows = [['Google Search Console', d.gsc], ['Bing Webmaster', d.bing]];
+  return rows.map(([label, p]) => {
+    p = p || {};
+    let html = '<div><b>' + esc(label) + '</b> ';
+    if (p.ok) {
+      html += pill('connected', 'ok') + ' <span class="muted small">' + esc(p.site_url || '') +
+        ' &middot; ' + esc(p.clicks || 0) + ' clicks &middot; ' + esc(p.impressions || 0) +
+        ' impressions (last 7 days)</span>';
+    } else if (p.configured) {
+      html += pill('failed', 'fail') + '<div class="muted small">' + esc(p.error || 'Connection failed.') + '</div>';
+    } else {
+      html += pill('not set', 'pending') + '<div class="muted small">' + esc(p.error || 'Add details and test again.') + '</div>';
+    }
+    return html + '</div>';
+  }).join('');
+}
+
+async function loadSeo() {
+  const r = await api('/seo/settings');
+  if (!r.ok) { document.getElementById('seoSection').style.display = 'none'; return; }
+  const d = await r.json();
+  const g = d.gsc || {}, b = d.bing || {};
+  document.getElementById('seoSection').style.display = '';
+  document.getElementById('seoGscSite').value = g.site_url || '';
+  document.getElementById('seoBingSite').value = b.site_url || 'https://sparkprep.legenddary.com/';
+  document.getElementById('seoStatus').innerHTML =
+    'Google Search Console: ' + (g.saved ? pill('saved', 'ok') : (g.configured ? pill('configured', 'ok') : pill('not set', 'pending'))) +
+    (g.saved ? ' <span class="muted small">in this page</span>' : (g.configured ? ' <span class="muted small">from server env</span>' : '')) +
+    '<br>' + (g.client_email ? '<div class="muted small">Service account: ' + esc(g.client_email) + '</div>' : '') +
+    'Bing Webmaster: ' + (b.saved ? pill('saved', 'ok') : (b.configured ? pill('configured', 'ok') : pill('not set', 'pending'))) +
+    (b.saved ? ' <span class="muted small">in this page</span>' : (b.configured ? ' <span class="muted small">from server env</span>' : ''));
+  document.getElementById('seoClearBtn').disabled = !(g.saved || b.saved);
+}
+
+async function seoTest() {
+  const btn = document.getElementById('seoTestBtn');
+  const msg = document.getElementById('seoMsg');
+  btn.disabled = true;
+  msg.textContent = 'Testing...';
+  document.getElementById('seoResult').innerHTML = '';
+  try {
+    const r = await api('/seo/test', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(seoPayload())});
+    const d = await r.json();
+    if (!r.ok) { msg.textContent = d.detail || ('Could not test (' + r.status + ')'); return; }
+    msg.textContent = d.ok ? 'Test finished.' : 'Test finished. Check the details below.';
+    document.getElementById('seoResult').innerHTML = seoResultHtml(d);
+  } catch (err) {
+    msg.textContent = 'Could not test: ' + err;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function seoSave() {
+  const btn = document.getElementById('seoSaveBtn');
+  const msg = document.getElementById('seoMsg');
+  btn.disabled = true;
+  msg.textContent = 'Saving...';
+  try {
+    const r = await api('/seo/settings', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(seoPayload())});
+    const d = await r.json();
+    if (!r.ok) { msg.textContent = d.detail || ('Could not save (' + r.status + ')'); return; }
+    seoGscJson = '';
+    document.getElementById('seoGscFile').value = '';
+    document.getElementById('seoGscFileNote').textContent = 'Saved. The file is hidden. Upload a new file to replace it.';
+    document.getElementById('seoBingKey').value = '';
+    document.getElementById('seoResult').innerHTML = '';
+    await loadSeo();
+    msg.textContent = 'Saved. You can click Test connections to check them now.';
+  } catch (err) {
+    msg.textContent = 'Could not save: ' + err;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+document.getElementById('seoGscFile').addEventListener('change', async (e) => {
+  const file = e.target.files && e.target.files[0];
+  const note = document.getElementById('seoGscFileNote');
+  const msg = document.getElementById('seoMsg');
+  if (!file) return;
+  msg.textContent = '';
+  try {
+    const text = await file.text();
+    const parsed = JSON.parse(text);
+    if (!parsed.client_email || !parsed.private_key) throw new Error('The file needs client_email and private_key.');
+    seoGscJson = text;
+    note.textContent = 'Loaded: ' + file.name + ' (' + parsed.client_email + ')';
+  } catch (err) {
+    seoGscJson = '';
+    note.textContent = 'Could not read that file: ' + (err && err.message ? err.message : 'invalid JSON');
+  }
+});
+async function seoClear() {
+  if (!confirm('Remove the saved Google JSON, Bing key and site URLs from this page? Server defaults will apply again.')) return;
+  const btn = document.getElementById('seoClearBtn');
+  const msg = document.getElementById('seoMsg');
+  btn.disabled = true;
+  msg.textContent = 'Removing saved settings...';
+  try {
+    const r = await api('/seo/settings', {method:'DELETE'});
+    const d = await r.json();
+    if (!r.ok) { msg.textContent = d.detail || ('Could not remove saved settings (' + r.status + ')'); btn.disabled = false; return; }
+    seoGscJson = '';
+    document.getElementById('seoGscFile').value = '';
+    document.getElementById('seoGscFileNote').textContent = '';
+    document.getElementById('seoBingKey').value = '';
+    document.getElementById('seoResult').innerHTML = '';
+    await loadSeo();
+    msg.textContent = 'Saved settings removed. Server defaults apply again.';
+  } catch (err) {
+    msg.textContent = 'Could not remove saved settings: ' + err;
+    btn.disabled = false;
+  }
+}
+document.getElementById('seoTestBtn').addEventListener('click', seoTest);
+document.getElementById('seoSaveBtn').addEventListener('click', seoSave);
+document.getElementById('seoClearBtn').addEventListener('click', seoClear);
+
 document.getElementById('runBtn').addEventListener('click', async () => {
   const r = await api('/cycle/run', {method:'POST'});
   const j = await r.json();
@@ -195,6 +376,7 @@ document.getElementById('runBtn').addEventListener('click', async () => {
 });
 document.getElementById('refreshBtn').addEventListener('click', load);
 load();
+loadSeo();
 setInterval(load, 60000);
 </script>
 </body>
