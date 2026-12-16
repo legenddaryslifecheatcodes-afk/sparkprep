@@ -20,10 +20,11 @@ from pathlib import Path
 from typing import List, Optional
 
 from bson import ObjectId
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
+import site_insights
 from book_pass import entitlements as ent
 
 from . import config as C
@@ -518,15 +519,17 @@ def build_router(*, db, get_current_user, stripe, data_dir: Path, is_admin) -> A
 
     # ---------------------------------------------------------------- files with version history
     @router.post("/books/{book_id}/files")
-    async def upload(book_id: str, folder: str = Form(...), file: UploadFile = File(...),
+    async def upload(book_id: str, request: Request, folder: str = Form(...), file: UploadFile = File(...),
                      group_id: Optional[str] = Form(None), note: Optional[str] = Form(None),
                      user: dict = Depends(get_current_user)):
         await _require_member(user)
         b = await _book(book_id, user)
-        if folder not in C.FOLDER_KEYS:
-            raise HTTPException(400, "Unknown folder")
         name = _safe_name(file.filename)
         ext = Path(name).suffix.lower()
+        site_insights.set_upload_context(request, filename=name, content_type=file.content_type,
+                                         size=getattr(file, "size", None), ext=ext)
+        if folder not in C.FOLDER_KEYS:
+            raise HTTPException(400, "Unknown folder")
         if ext not in C.ALLOWED_EXTS:
             raise HTTPException(400, f"That kind of file ({ext or 'no extension'}) can't be stored here.")
         limit = C.MAX_FILE_MB * 1024 * 1024

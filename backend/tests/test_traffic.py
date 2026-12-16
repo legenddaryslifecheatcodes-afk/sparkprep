@@ -26,7 +26,14 @@ def test_source_and_bot_rules():
     assert traffic.classify_source("https://sparkprep.legenddary.com/guides/")[1] == "Internal"
     assert traffic.is_bot("Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)")
     assert traffic.is_bot("Mozilla/5.0 HeadlessChrome/120")
+    assert traffic.is_bot("SparkPrepSecondBrain/1.0")
     assert not traffic.is_bot(CHROME)
+    assert traffic.visitor_kind(CHROME) == "real_user"
+    assert traffic.visitor_kind(CHROME, owner=True) == "owner"
+    assert traffic.visitor_kind("SparkPrepSecondBrain/1.0") == "second_brain"
+    assert traffic.visitor_kind("Mozilla/5.0 (compatible; Googlebot/2.1)") == "crawler"
+    assert traffic.visitor_kind("curl/8.0") == "bot"
+    assert traffic.visitor_kind(CHROME, second_brain=True) == "second_brain"
     assert traffic._clean_path("/audit/3f2a9c1e-1111-2222-3333-444455556666/report?x=1") == "/audit/:id/report"
 
 
@@ -39,7 +46,7 @@ def test_page_views_are_counted_and_owner_only(monkeypatch):
         person = {"x-forwarded-for": "10.1.1.1", "user-agent": CHROME, "content-type": "text/plain"}
         bot = {"x-forwarded-for": "10.1.1.2", "user-agent": "Googlebot/2.1", "content-type": "text/plain"}
         import json
-        c.post("/api/pv", content=json.dumps({"p": "/", "r": "https://www.google.com/"}), headers=person)
+        person_resp = c.post("/api/pv", content=json.dumps({"p": "/", "r": "https://www.google.com/"}), headers=person)
         c.post("/api/pv", content=json.dumps({"p": "/guides/", "r": "https://sparkprep.legenddary.com/"}), headers=person)
         c.post("/api/pv", content=json.dumps({"p": "/free-starter-kit/", "e": "kit_download", "l": "zip"}), headers=person)
         c.post("/api/pv", content=json.dumps({"p": "/"}), headers=bot)
@@ -51,9 +58,20 @@ def test_page_views_are_counted_and_owner_only(monkeypatch):
 
         assert c.get("/api/admin/traffic").status_code in (401, 403)
         tok = c.post("/api/auth/login", json={"email": ADMIN, "password": "RightPass123!"}).json()["token"]
+        # The owner is classified from a valid admin token; Second Brain from its user agent.
+        c.post("/api/pv", content=json.dumps({"p": "/admin"}),
+               headers={**person, "x-forwarded-for": "10.1.1.3", "authorization": f"Bearer {tok}"})
+        c.post("/api/pv", content=json.dumps({"p": "/dashboard"}),
+               headers={"x-forwarded-for": "10.1.1.4", "user-agent": "SparkPrepSecondBrain/1.0", "content-type": "text/plain"})
         r = c.get("/api/admin/traffic?days=7", headers={"Authorization": f"Bearer {tok}"}).json()
         t = r["totals"]
         assert t["visitors"] == 1 and t["page_views"] == 2 and t["bot_views"] == 1
+        assert r["by_kind"]["owner"]["visitors"] == 1 and r["by_kind"]["owner"]["page_views"] == 1
+        assert r["by_kind"]["second_brain"]["page_views"] == 1
+        assert r["by_kind"]["crawler"]["page_views"] == 1
+        assert person_resp.headers.get("x-request-id")
+        assert any(d.get("path") == "/" and d.get("request_id") == person_resp.headers["x-request-id"]
+                   for d in server.db.pageviews._docs)
         assert ["Google", 1] in r["sources"]
         assert ["/guides/", 1] in r["top_pages"]
         assert r["events"][0]["event"] == "kit_download"

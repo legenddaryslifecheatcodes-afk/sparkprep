@@ -18,8 +18,10 @@ FRIENDLY_API, then call install(app, api_router, db=..., require_admin=..., clie
 """
 import asyncio
 import json
+import os
 import re
 import time
+import uuid
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 
@@ -42,6 +44,11 @@ STEPS = [
     ("opened_checkout", "POST", r"^/api/payments/(checkout|book-pass|subscribe)$"),
     ("opened_checkout", "POST", r"^/api/audit/[^/]+/checkout$"),
     ("opened_checkout", "POST", r"^/api/projects/[^/]+/(results-unlock|interior-check)/checkout$"),
+    ("uploaded_file", "POST", r"^/api/projects/[^/]+/(upload|template-upload|slot-upload/[^/]+)$"),
+    ("uploaded_file", "POST", r"^/api/manuscript/upload-docx$"),
+    ("uploaded_file", "POST", r"^/api/audit/[^/]+/template-upload$"),
+    ("uploaded_file", "POST", r"^/api/interior/images$"),
+    ("uploaded_file", "POST", r"^/api/studio/books/[^/]+/files$"),
     ("used_ai", "POST", r"^/api/ai/"),
 ]
 
@@ -57,8 +64,8 @@ FUNNEL = [
     ("opened_checkout", "Opened a payment page"),
     ("paid", "Paid"),
 ]
-STEP_LABELS = dict(FUNNEL) | {"used_ai": "Used an AI helper"}
-FURTHER_STEPS = {"uploaded", "saw_results", "signed_up", "started_book", "opened_checkout", "used_ai"}
+STEP_LABELS = dict(FUNNEL) | {"uploaded_file": "Uploaded a file", "used_ai": "Used an AI helper"}
+FURTHER_STEPS = {"uploaded", "uploaded_file", "saw_results", "signed_up", "started_book", "opened_checkout", "used_ai"}
 
 # Plain names for API paths, so the trouble list reads like "AI cover designer" instead of a URL.
 FRIENDLY_API = [
@@ -68,8 +75,9 @@ FRIENDLY_API = [
     (r"^/api/audit/[^/]+/claim-free", "Free check: unlock results"), (r"^/api/audit/[^/]+/checkout", "Audit payment page"),
     (r"^/api/audit/", "Free check"), (r"^/api/auth/register", "Sign up"), (r"^/api/auth/login", "Log in"),
     (r"^/api/auth/", "Account"), (r"^/api/payments/", "Payment"), (r"^/api/projects/[^/]+/export", "Export / download"),
-    (r"^/api/projects/[^/]+/upload", "Book upload"), (r"^/api/projects", "Book editor"),
-    (r"^/api/interior", "Interior Studio"), (r"^/api/specs", "Printer specs"), (r"^/api/leads", "Email sign-up"),
+    (r"^/api/projects/[^/]+/(upload|template-upload|slot-upload)", "Book upload"), (r"^/api/projects", "Book editor"),
+    (r"^/api/interior", "Interior Studio"), (r"^/api/studio/books/[^/]+/files", "Author Studio upload"),
+    (r"^/api/studio", "Author Studio"), (r"^/api/specs", "Printer specs"), (r"^/api/leads", "Email sign-up"),
 ]
 
 # Answers that are normal and not trouble (e.g. "not logged in" when the site just checks who you are).
@@ -142,6 +150,25 @@ def scrub(text: str, limit: int = 220) -> str:
     return re.sub(r"\s+", " ", text).strip()[:limit]
 
 
+def set_upload_context(request, *, filename="", content_type="", size=None,
+                       ext="", slot="", audit_id="", project_id=""):
+    """Attach safe upload facts to this request. Never stores file content or a path."""
+    name = str(filename or "").replace("\\", "/").split("/")[-1]
+    name = re.sub(r"\s+", " ", _EMAIL_RE.sub("[email]", name)).strip()[:120]
+    ctx = {"filename": name, "content_type": scrub(str(content_type or ""), 100),
+           "size_bytes": int(size) if size is not None else None}
+    for key, value in (("ext", ext), ("slot", slot), ("audit_id", audit_id), ("project_id", project_id)):
+        value = re.sub(r"[^A-Za-z0-9_.-]", "", str(value or ""))[:80]
+        if value:
+            ctx[key] = value
+    request.scope.setdefault("state", {})["sp_upload"] = ctx
+    return ctx
+
+
+def _scope_request_id(scope) -> str:
+    return str((scope.get("state") or {}).get("sp_request_id") or "")
+
+
 def _detail_from_body(body: bytes) -> str:
     try:
         data = json.loads(body.decode("utf-8", "ignore") or "{}")
@@ -165,8 +192,20 @@ class InsightsMiddleware:
 
     async def __call__(self, scope, receive, send):
         path = scope.get("path", "") if scope.get("type") == "http" else ""
-        if not path.startswith("/api/") or SKIP_PATHS.search(path) or scope.get("method") == "OPTIONS":
+        if not path.startswith("/api/"):
             return await self.app(scope, receive, send)
+        rid = uuid.uuid4().hex
+        scope.setdefault("state", {})["sp_request_id"] = rid
+
+        async def send_with_id(message):
+            if message.get("type") == "http.response.start":
+                headers = [(k, v) for k, v in (message.get("headers") or []) if k.lower() != b"x-request-id"]
+                headers.append((b"x-request-id", rid.encode("latin-1")))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        if SKIP_PATHS.search(path) or scope.get("method") == "OPTIONS":
+            return await self.app(scope, receive, send_with_id)
         seen = {"status": 0, "body": b""}
 
         async def watching_send(message):
@@ -177,7 +216,7 @@ class InsightsMiddleware:
                     seen["body"] += (message.get("body") or b"")[: 2048 - len(seen["body"])]
             except Exception:  # noqa: BLE001
                 pass
-            await send(message)
+            await send_with_id(message)
 
         try:
             await self.app(scope, receive, watching_send)
@@ -201,9 +240,13 @@ def _headers(scope) -> dict:
     return out
 
 
-def build(*, db, require_admin, client_ip, paid_counter=None):
+def build(*, db, require_admin, client_ip, paid_counter=None, admin_email=None):
     """-> (router, record_fn). paid_counter(start_day) -> number of completed payments since that day."""
     router = APIRouter()
+
+    def current_admin() -> str:
+        value = admin_email() if callable(admin_email) else admin_email
+        return value if value is not None else (os.environ.get("ADMIN_EMAIL") or "")
 
     async def _insert(collection, doc):
         try:
@@ -228,7 +271,10 @@ def build(*, db, require_admin, client_ip, paid_counter=None):
             return
         h = _headers(scope)
         ua = h.get("user-agent", "")[:300]
-        if traffic.is_bot(ua):
+        owner = traffic.owner_from_headers(h, current_admin())
+        second_brain = traffic.is_second_brain(ua, h)
+        visitor_kind = traffic.visitor_kind(ua, False, owner=owner, second_brain=second_brain)
+        if visitor_kind in ("bot", "crawler"):
             return
         fwd = h.get("x-forwarded-for", "")
         client = scope.get("client") or ("", 0)
@@ -238,8 +284,12 @@ def build(*, db, require_admin, client_ip, paid_counter=None):
         now = _now()
         day = traffic._today(now)
         base = {"day": day, "at": now.isoformat(), "visitor": traffic.visitor_id(ip, ua, day),
+                "visitor_kind": visitor_kind, "request_id": _scope_request_id(scope),
                 "path": traffic._clean_path(path), "device": traffic.device(ua),
                 "country": (h.get("cf-ipcountry") or "")[:2].upper()}
+        upload = (scope.get("state") or {}).get("sp_upload")
+        if upload:
+            base["upload"] = upload
         if step:
             _spawn(_insert("site_steps", {**base, "step": step}))
         if trouble:
@@ -256,23 +306,30 @@ def build(*, db, require_admin, client_ip, paid_counter=None):
             return {"ok": False}
         if not isinstance(body, dict):
             return {"ok": False}
-        ua = request.headers.get("user-agent", "")[:300]
-        if traffic.is_bot(ua, bool(body.get("wd"))):
+        h = {str(k).lower(): v for k, v in request.headers.items()}
+        ua = h.get("user-agent", "")[:300]
+        wd = bool(body.get("wd"))
+        owner = traffic.owner_from_headers(h, current_admin())
+        second_brain = traffic.is_second_brain(ua, h)
+        visitor_kind = traffic.visitor_kind(ua, wd, owner=owner, second_brain=second_brain)
+        if visitor_kind in ("bot", "crawler"):
             return {"ok": True}
         ip = client_ip(request)
         if not _allow(_page_hits, ip, MAX_PAGE_TROUBLE_PER_IP_PER_HOUR):
             return {"ok": False}
         now = _now()
         day = traffic._today(now)
+        rid = _scope_request_id(request.scope) or uuid.uuid4().hex
         kind = re.sub(r"[^a-z_]", "", str(body.get("k") or "page_error").lower())[:20] or "page_error"
         await _insert("site_trouble", {
-            "day": day, "at": now.isoformat(), "visitor": traffic.visitor_id(ip, ua, day), "kind": kind,
+            "day": day, "at": now.isoformat(), "visitor": traffic.visitor_id(ip, ua, day),
+            "visitor_kind": visitor_kind, "request_id": rid, "kind": kind,
             "status": 0, "method": "", "where": {"offline": "Couldn't reach the server", "crash": "Page crashed"}.get(kind, "Page error"),
             "message": scrub(body.get("m")), "source": scrub(body.get("s"), 160),
             "path": traffic._clean_path(str(body.get("p") or "/")), "page": "",
             "device": traffic.device(ua), "country": (request.headers.get("cf-ipcountry") or "")[:2].upper(),
         })
-        return {"ok": True}
+        return {"ok": True, "request_id": rid}
 
     @router.get("/admin/insights")
     async def insights(days: int = 7, _: dict = Depends(require_admin)):
@@ -282,7 +339,7 @@ def build(*, db, require_admin, client_ip, paid_counter=None):
         views, steps, troubles = [], [], []
         for d in day_list:
             async for doc in db.pageviews.find({"day": d}):
-                if not doc.get("bot"):
+                if doc.get("visitor_kind") in ("owner", "second_brain") or not doc.get("bot"):
                     doc.pop("_id", None)
                     views.append(doc)
             async for doc in db.site_steps.find({"day": d}):
@@ -291,13 +348,34 @@ def build(*, db, require_admin, client_ip, paid_counter=None):
             async for doc in db.site_trouble.find({"day": d}):
                 doc.pop("_id", None)
                 troubles.append(doc)
+        trouble_rids = {str(t.get("request_id") or "") for t in troubles if t.get("request_id")}
+        start_iso = f"{day_list[0]}T00:00:00+00:00"
+        end_day = (datetime.strptime(day_list[-1], "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
+        end_iso = f"{end_day}T00:00:00+00:00"
+        queries = [{"timestamp": {"$gte": start_iso, "$lt": end_iso}}]
+        if trouble_rids:
+            queries.append({"request_id": {"$in": sorted(trouble_rids)}})
+        failures = []
+        seen = set()
+        for query in queries:
+            async for doc in db.failure_log.find(query):
+                key = doc.get("_id")
+                if key is None:
+                    key = (doc.get("timestamp"), doc.get("stage"), doc.get("request_id"),
+                           doc.get("error_type"), doc.get("message"))
+                key = str(key)
+                if key in seen:
+                    continue
+                seen.add(key)
+                doc.pop("_id", None)
+                failures.append(doc)
         paid = 0
         if paid_counter:
             try:
                 paid = await paid_counter(day_list[0])
             except Exception:  # noqa: BLE001
                 paid = 0
-        return summarize(views, steps, troubles, paid=paid, now=now, day_list=day_list)
+        return summarize(views, steps, troubles, paid=paid, now=now, day_list=day_list, failures=failures)
 
     return router, record
 
@@ -315,20 +393,41 @@ def _page_name(p: str) -> str:
     return p
 
 
-def summarize(views, steps, troubles, *, paid=0, now=None, day_list=None):
+def summarize(views, steps, troubles, *, paid=0, now=None, day_list=None, failures=None):
     """Pure function (easy to test): turns raw page views, steps and trouble into the dashboard's numbers."""
     now = now or _now()
+    failures_by_rid = defaultdict(list)
+    for failure in failures or []:
+        rid = str(failure.get("request_id") or "")
+        failures_by_rid[rid].append({
+            "timestamp": str(failure.get("timestamp") or ""),
+            "stage": str(failure.get("stage") or ""),
+            "error_type": str(failure.get("error_type") or ""),
+            "message": scrub(failure.get("message") or "", 500),
+            "request_id": rid,
+        })
     journeys = {}
+
+    def doc_kind(doc):
+        return doc.get("visitor_kind") or ("bot" if doc.get("bot") else "real_user")
 
     def j(day, visitor):
         key = (day, visitor)
         if key not in journeys:
             journeys[key] = {"day": day, "visitor": visitor, "events": [], "steps": set(), "pages": [],
-                             "source": "", "kind": "", "landing": "", "device": "", "country": "", "trouble": 0}
+                             "source": "", "kind": "", "landing": "", "device": "", "country": "", "trouble": 0,
+                             "visitor_kind": ""}
         return journeys[key]
+
+    def event(doc, etype, text):
+        item = {"at": doc["at"], "type": etype, "text": text, "request_id": doc.get("request_id", "")}
+        if doc.get("upload"):
+            item["upload"] = doc["upload"]
+        return item
 
     for v in sorted(views, key=lambda x: x.get("at", "")):
         jr = j(v["day"], v["visitor"])
+        jr["visitor_kind"] = jr["visitor_kind"] or doc_kind(v)
         jr["device"] = jr["device"] or v.get("device", "")
         jr["country"] = jr["country"] or v.get("country", "")
         if v.get("event") == "pageview":
@@ -338,33 +437,37 @@ def summarize(views, steps, troubles, *, paid=0, now=None, day_list=None):
             jr["steps"].add("visited")
             if (v.get("path") or "").startswith("/audit"):
                 jr["steps"].add("opened_check")
-            jr["events"].append({"at": v["at"], "type": "page", "text": _page_name(v.get("path", "/"))})
+            jr["events"].append(event(v, "page", _page_name(v.get("path", "/"))))
         else:
             label = v.get("label") or v.get("event")
-            jr["events"].append({"at": v["at"], "type": "click", "text": f"Clicked: {label}"})
+            jr["events"].append(event(v, "click", f"Clicked: {label}"))
     for s in steps:
         jr = j(s["day"], s["visitor"])
+        jr["visitor_kind"] = jr["visitor_kind"] or doc_kind(s)
         jr["steps"].update({"visited", s["step"]})
         jr["device"] = jr["device"] or s.get("device", "")
-        jr["events"].append({"at": s["at"], "type": "step", "text": STEP_LABELS.get(s["step"], s["step"])})
+        jr["events"].append(event(s, "step", STEP_LABELS.get(s["step"], s["step"])))
     for t in troubles:
         jr = j(t["day"], t["visitor"])
+        jr["visitor_kind"] = jr["visitor_kind"] or doc_kind(t)
         jr["steps"].add("visited")
         jr["trouble"] += 1
         msg = f"{t.get('where')}: {t.get('message')}" if t.get("message") else t.get("where", "Trouble")
-        jr["events"].append({"at": t["at"], "type": "trouble", "text": f"Trouble — {msg}"})
+        jr["events"].append(event(t, "trouble", f"Trouble — {msg}"))
 
     all_j = list(journeys.values())
     for jr in all_j:
         jr["events"].sort(key=lambda e: e["at"])
+        jr["visitor_kind"] = jr["visitor_kind"] or "real_user"
         if not jr["source"]:
             jr["source"], jr["kind"] = "Direct / typed in", jr["kind"] or "Direct"
+    real_j = [jr for jr in all_j if jr["visitor_kind"] == "real_user"]
 
     # Funnel: how many visitor-days really did each step. Counted one by one (not "a later step implies the
     # earlier ones"), because the site has two roads: free check -> results, and sign up -> book -> payment.
     order = [k for k, _ in FUNNEL]
     reached = Counter()
-    for jr in all_j:
+    for jr in real_j:
         for s in jr["steps"]:
             if s in order:
                 reached[s] += 1
@@ -382,13 +485,13 @@ def summarize(views, steps, troubles, *, paid=0, now=None, day_list=None):
 
     # Where people leave: the last page of visits that never took a step.
     exits = Counter()
-    for jr in all_j:
+    for jr in real_j:
         if jr["pages"] and not (jr["steps"] & FURTHER_STEPS):
             exits[_page_name(jr["pages"][-1])] += 1
 
     def table(key_fn):
         rows = defaultdict(lambda: {"visitors": 0, "read_3": 0, "took_step": 0, "signed_up": 0, "checkout": 0})
-        for jr in all_j:
+        for jr in real_j:
             k = key_fn(jr)
             if not k:
                 continue
@@ -409,19 +512,36 @@ def summarize(views, steps, troubles, *, paid=0, now=None, day_list=None):
     for t in troubles:
         key = (t.get("where", ""), t.get("status", 0), t.get("message", ""))
         g = groups.setdefault(key, {"where": key[0], "status": key[1], "message": key[2], "count": 0,
-                                    "visitors": set(), "last": "", "pages": Counter()})
+                                    "visitors": set(), "last": "", "pages": Counter(), "kinds": set(),
+                                    "request_ids": [], "uploads": []})
         g["count"] += 1
         g["visitors"].add((t["day"], t["visitor"]))
         g["last"] = max(g["last"], t.get("at", ""))
         g["pages"][_page_name(t.get("path", "")) if t.get("kind") != "api" else (t.get("page") or "")] += 1
-    trouble = [{**g, "visitors": len(g["visitors"]), "pages": [p for p, _ in g["pages"].most_common(3) if p]}
-               for g in groups.values()]
+        g["kinds"].add(doc_kind(t))
+        if t.get("request_id") and t["request_id"] not in g["request_ids"]:
+            g["request_ids"].append(t["request_id"])
+        if t.get("upload") and t["upload"] not in g["uploads"] and len(g["uploads"]) < 5:
+            g["uploads"].append(t["upload"])
+    trouble = []
+    for g in groups.values():
+        matched = [failure for rid in g["request_ids"] for failure in failures_by_rid.get(rid, [])]
+        matched.sort(key=lambda f: f["timestamp"], reverse=True)
+        trouble.append({**g, "visitors": len(g["visitors"]), "kinds": sorted(g["kinds"]),
+                        "request_ids": g["request_ids"][-5:], "uploads": g["uploads"],
+                        "failures": matched[:5], "failure_count": len(matched),
+                        "pages": [p for p, _ in g["pages"].most_common(3) if p]})
     trouble.sort(key=lambda g: g["last"], reverse=True)     # newest first ...
     trouble.sort(key=lambda g: g["visitors"], reverse=True)  # ... within "hurt the most people" first (stable sort)
 
+    trouble_rids = {str(t.get("request_id") or "") for t in troubles if t.get("request_id")}
+    background = [failure for rid, entries in failures_by_rid.items() if rid not in trouble_rids
+                  for failure in entries]
+    background.sort(key=lambda f: f["timestamp"], reverse=True)
+
     five = (now - timedelta(minutes=5)).isoformat()
     day_ago = (now - timedelta(hours=24)).isoformat()
-    live = {jr["visitor"] for jr in all_j if jr["events"] and jr["events"][-1]["at"] >= five}
+    live = {jr["visitor"] for jr in real_j if jr["events"] and jr["events"][-1]["at"] >= five}
 
     recent = sorted(all_j, key=lambda jr: jr["events"][-1]["at"] if jr["events"] else "", reverse=True)
     journeys_out = []
@@ -435,15 +555,21 @@ def summarize(views, steps, troubles, *, paid=0, now=None, day_list=None):
             secs = 0
         furthest = next((label for key, label in reversed(FUNNEL) if key in jr["steps"]), "Visited the site")
         journeys_out.append({"at": last, "started": first, "seconds": secs, "source": jr["source"], "device": jr["device"],
-                             "country": jr["country"], "furthest": furthest, "trouble": jr["trouble"],
+                             "country": jr["country"], "visitor_kind": jr["visitor_kind"],
+                             "furthest": furthest, "trouble": jr["trouble"],
                              "events": jr["events"][:25], "more": max(0, len(jr["events"]) - 25)})
 
-    total = len(all_j)
+    by_kind = {}
+    for name in ("real_user", "owner", "second_brain", "bot", "crawler"):
+        rows = [jr for jr in all_j if jr["visitor_kind"] == name]
+        by_kind[name] = {"visitors": len(rows), "trouble_events": sum(jr["trouble"] for jr in rows)}
+
+    total = len(real_j)
     headlines = []
     if biggest and biggest["lost"]:
         headlines.append(f"Most people stop between \"{FUNNEL[order.index(biggest['key']) - 1][1]}\" and "
                          f"\"{biggest['label']}\": {biggest['lost']} of {biggest['lost'] + biggest['count']} didn't go on.")
-    hurt = sum(1 for jr in all_j if jr["trouble"])
+    hurt = sum(1 for jr in real_j if jr["trouble"])
     if hurt:
         headlines.append(f"{hurt} visitor{'s' if hurt != 1 else ''} hit trouble (an error or a blocked step). See the trouble list.")
     best_src = next((r for r in by_source if r["took_step"]), None)
@@ -458,9 +584,10 @@ def summarize(views, steps, troubles, *, paid=0, now=None, day_list=None):
         "site": SITE_NAME, "days": len(day_list or []), "from": (day_list or [""])[0], "to": (day_list or [""])[-1],
         "generated_at": now.isoformat(),
         "totals": {"visitors": total, "live_now": len(live),
-                   "last_24h": sum(1 for jr in all_j if jr["events"] and jr["events"][-1]["at"] >= day_ago),
-                   "took_a_step": sum(1 for jr in all_j if jr["steps"] & FURTHER_STEPS),
+                   "last_24h": sum(1 for jr in real_j if jr["events"] and jr["events"][-1]["at"] >= day_ago),
+                   "took_a_step": sum(1 for jr in real_j if jr["steps"] & FURTHER_STEPS),
                    "hit_trouble": hurt, "trouble_events": len(troubles), "paid": reached["paid"]},
+        "by_kind": by_kind,
         "headlines": headlines,
         "funnel": funnel,
         "biggest_drop": biggest["key"] if biggest and biggest["lost"] else None,
@@ -468,14 +595,17 @@ def summarize(views, steps, troubles, *, paid=0, now=None, day_list=None):
         "by_source": by_source,
         "by_landing": by_landing,
         "trouble": trouble[:40],
+        "background_failures": background[:20],
+        "background_failure_count": len(background),
         "journeys": journeys_out,
     }
 
 
-def install_routes(api_router, *, db, require_admin, client_ip, paid_counter=None):
+def install_routes(api_router, *, db, require_admin, client_ip, paid_counter=None, admin_email=None):
     """Adds the routes to api_router (call BEFORE app.include_router(api_router)) and returns the recorder that
     the watcher needs: app.add_middleware(InsightsMiddleware, recorder=record), added last so it sees every answer."""
-    router, record = build(db=db, require_admin=require_admin, client_ip=client_ip, paid_counter=paid_counter)
+    router, record = build(db=db, require_admin=require_admin, client_ip=client_ip, paid_counter=paid_counter,
+                           admin_email=admin_email)
     api_router.include_router(router)
     return record
 
@@ -484,5 +614,10 @@ async def ensure_indexes(db):
     for name in ("site_steps", "site_trouble"):
         try:
             await getattr(db, name).create_index("day")
+        except Exception:  # noqa: BLE001
+            pass
+    for key in ("request_id", "timestamp"):
+        try:
+            await db.failure_log.create_index(key)
         except Exception:  # noqa: BLE001
             pass
