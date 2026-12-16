@@ -15,7 +15,9 @@ COMPANY_BRIEF = (
     "runs book preflight checks against Amazon KDP, IngramSpark, Barnes & Noble Press and Lulu rules, fixes "
     "problems and exports print-ready files. It offers a free KDP & IngramSpark book check (email only, no account; "
     "free before December 31, 2026), free tools (spine width calculator, cover dimensions, trim sizes, DPI checker), "
-    "guides and feature pages. Product: Legenddary SparkPrep by Legenddary, Sacramento, California."
+    "guides and feature pages. Owner Site Insights links visitor trouble to server failure logs with internal "
+    "server-generated request IDs and shows background job failures such as exports. "
+    "Product: Legenddary SparkPrep by Legenddary, Sacramento, California."
 )
 
 

@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 
 
 async def log_failure(db, stage: str, error: Exception, *, project_id: str = None,
-                       user_id: str = None, context: dict = None) -> None:
+                       user_id: str = None, context: dict = None, request_id: str = None) -> None:
     """Records a failure. Never raises -- a broken logging call must not
     take down the request that was already failing for its own reason."""
     try:
@@ -21,6 +21,7 @@ async def log_failure(db, stage: str, error: Exception, *, project_id: str = Non
             "traceback": traceback.format_exc()[-4000:],
             "project_id": project_id,
             "user_id": user_id,
+            "request_id": request_id or "",
             "context": context or {},
         })
     except Exception:

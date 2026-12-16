@@ -81,6 +81,28 @@ import work_line
 import ai_credits
 from cover_template_engine import COVER_TEMPLATES, render_cover_template, list_cover_templates
 
+def _memory_matches(doc, filter=None):
+    """Small Mongo-filter subset for the in-memory fallback: equality, $in, $ne, and range bounds."""
+    for key, expected in (filter or {}).items():
+        actual = doc.get(key)
+        if isinstance(expected, dict) and any(k.startswith("$") for k in expected):
+            if "$in" in expected and actual not in expected["$in"]:
+                return False
+            if "$ne" in expected and actual == expected["$ne"]:
+                return False
+            if "$gte" in expected and (actual is None or actual < expected["$gte"]):
+                return False
+            if "$gt" in expected and (actual is None or actual <= expected["$gt"]):
+                return False
+            if "$lte" in expected and (actual is None or actual > expected["$lte"]):
+                return False
+            if "$lt" in expected and (actual is None or actual >= expected["$lt"]):
+                return False
+        elif actual != expected:
+            return False
+    return True
+
+
 class MemoryCursor:
     def __init__(self, docs):
         self._docs = list(docs)
@@ -138,7 +160,7 @@ class MemoryCollection:
                 docs = sorted(docs, key=lambda d, field=field: d[field] if d.get(field) is not None else "",
                              reverse=direction != 1)
         for doc in docs:
-            if all(doc.get(key) == value for key, value in (filter or {}).items()):
+            if _memory_matches(doc, filter):
                 # Shallow-copy before returning -- see the note on
                 # MemoryCursor.__anext__ above. Without this, code like
                 # get_current_user()'s `user.pop("_id")` mutates the actual
@@ -161,7 +183,7 @@ class MemoryCollection:
         matched = 0
         modified = 0
         for doc in self._docs:
-            if all(doc.get(key) == value for key, value in (filter or {}).items()):
+            if _memory_matches(doc, filter):
                 matched += 1
                 if update:
                     for key, value in update.get("$set", {}).items():
@@ -176,7 +198,7 @@ class MemoryCollection:
 
     async def delete_one(self, filter=None):
         before = len(self._docs)
-        self._docs = [doc for doc in self._docs if not all(doc.get(key) == value for key, value in (filter or {}).items())]
+        self._docs = [doc for doc in self._docs if not _memory_matches(doc, filter)]
         return type("DeleteResult", (), {"deleted_count": before - len(self._docs)})()
 
     async def delete_many(self, filter=None):
@@ -192,10 +214,10 @@ class MemoryCollection:
         return type("InsertManyResult", (), {"inserted_ids": inserted_ids})()
 
     async def count_documents(self, filter=None):
-        return sum(1 for doc in self._docs if all(doc.get(key) == value for key, value in (filter or {}).items()))
+        return sum(1 for doc in self._docs if _memory_matches(doc, filter))
 
     def find(self, filter=None):
-        docs = [doc for doc in self._docs if all(doc.get(key) == value for key, value in (filter or {}).items())]
+        docs = [doc for doc in self._docs if _memory_matches(doc, filter)]
         return MemoryCursor(docs)
 
 
@@ -1467,8 +1489,20 @@ async def series_consistency(series_name: str, user: dict = Depends(get_current_
 
 
 # ---- File Upload ----
+def _request_id(request: Request) -> str:
+    return str(getattr(request.state, "sp_request_id", "") or "")
+
+
+def _track_upload(request: Request, file: UploadFile, **extra) -> None:
+    site_insights.set_upload_context(request, filename=file.filename, content_type=file.content_type,
+                                     size=getattr(file, "size", None), **extra)
+
+
 @api_router.post("/projects/{project_id}/upload")
-async def upload_file(project_id: str, file: UploadFile = File(...), user: dict = Depends(get_current_user)):
+async def upload_file(project_id: str, request: Request, file: UploadFile = File(...),
+                      user: dict = Depends(get_current_user)):
+    ext = Path(file.filename or "").suffix.lower()
+    _track_upload(request, file, ext=ext, project_id=project_id)
     p = await db.projects.find_one({"_id": ObjectId(project_id), "user_id": user["id"]})
     if not p:
         raise HTTPException(404, "Project not found")
@@ -1479,7 +1513,6 @@ async def upload_file(project_id: str, file: UploadFile = File(...), user: dict 
     if _free_pass(user, billing_user):
         max_mb = 1024  # beta = full 1GB uploads
 
-    ext = Path(file.filename).suffix.lower()
     allowed = {".pdf", ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp"}
     if ext not in allowed:
         raise HTTPException(400, f"Unsupported file type: {ext}. Allowed: {', '.join(sorted(allowed))}")
@@ -1507,7 +1540,8 @@ async def upload_file(project_id: str, file: UploadFile = File(...), user: dict 
         compliance = run_compliance_checks(metadata, trim["w"], trim["h"], plat["bleed"], p["platform"])
     except Exception as e:
         await log_failure(db, "upload_analyze", e, project_id=project_id, user_id=user["id"],
-                           context={"filename": file.filename, "ext": ext})
+                           context={"filename": file.filename, "ext": ext, "size_bytes": size},
+                           request_id=_request_id(request))
         raise HTTPException(500, f"Couldn't analyze this file: {e}. It may be corrupted or an unsupported variant of {ext}.")
 
     await db.projects.update_one(
@@ -1602,7 +1636,7 @@ async def preview_file(project_id: str, request: Request):
         return _render_web_preview(file_path, max_px)
     except Exception as e:
         await log_failure(db, "preview_render", e, project_id=project_id, user_id=user_id,
-                           context={"filename": p["uploaded_file"]})
+                           context={"filename": p["uploaded_file"]}, request_id=_request_id(request))
         raise HTTPException(500, f"Couldn't render a preview of this file: {e}")
 
 
@@ -1617,7 +1651,12 @@ _GS_CHECK_FOR_FINDING = {"fonts_not_embedded": "fonts", "icc_profile_missing": "
 
 
 @api_router.post("/projects/{project_id}/autofix")
-async def autofix(project_id: str, slot: str = None, user: dict = Depends(get_current_user)):
+async def autofix(project_id: str, request: Request, slot: str = None,
+                  user: dict = Depends(get_current_user)):
+    return await _autofix(project_id, slot, user, _request_id(request))
+
+
+async def _autofix(project_id: str, slot: str, user: dict, request_id: str = "") -> dict:
     """Run all auto-fixes (convert to CMYK, upscale, flatten transparency,
     declare PDF/X-1a) and re-check the result in one pass, so the response
     reflects what's actually true now rather than a promise -- this is the
@@ -1708,7 +1747,8 @@ async def autofix(project_id: str, slot: str = None, user: dict = Depends(get_cu
                     raise
                 except Exception as e:
                     interior_margin_fix = {"attempted": True, "succeeded": False, "reason": str(e)}
-                    await log_failure(db, "autofix_interior_margin", e, project_id=project_id, user_id=user["id"])
+                    await log_failure(db, "autofix_interior_margin", e, project_id=project_id, user_id=user["id"],
+                                       request_id=request_id)
 
         # A PDF COVER with text too close to the trim (2026-11-24): shrink it a
         # little about its centre, keeping the text vector, and fill the thin
@@ -1743,7 +1783,7 @@ async def autofix(project_id: str, slot: str = None, user: dict = Depends(get_cu
                 except Exception as e:
                     pdf_cover_margin_fix = {"attempted": True, "succeeded": False, "reason": str(e)}
                     await log_failure(db, "autofix_pdf_cover_margin", e, project_id=project_id, user_id=user["id"],
-                                      context={"slot": slot})
+                                      context={"slot": slot}, request_id=request_id)
 
         # Check what actually needs fixing before touching the file --
         # Ghostscript's -dPDFX pipeline repairs all of these in one pass: it
@@ -1826,7 +1866,8 @@ async def autofix(project_id: str, slot: str = None, user: dict = Depends(get_cu
                     ghostscript_result = {"attempted": True, "succeeded": False, "reason": str(e)}
                     metadata = await run_with_timeout(analyze_file, str(file_path))
                     await log_failure(db, "autofix_ghostscript", e, project_id=project_id, user_id=user["id"],
-                                       context={"fixable_ids": [f["id"] for f in structure_findings if f["id"] in fixable_ids]})
+                                       context={"fixable_ids": [f["id"] for f in structure_findings if f["id"] in fixable_ids]},
+                                       request_id=request_id)
         else:
             metadata = await run_with_timeout(analyze_file, str(file_path))
     else:
@@ -1868,7 +1909,7 @@ async def autofix(project_id: str, slot: str = None, user: dict = Depends(get_cu
                 raise
             except Exception as e:
                 await log_failure(db, "autofix_cover_margin", e, project_id=project_id, user_id=user["id"],
-                                   context={"slot": slot})
+                                   context={"slot": slot}, request_id=request_id)
 
         # Spine text sitting too close to (or across) the spine's own fold lines gets its
         # own pass, confined to just the spine band -- see autofix_spine_text_margin's
@@ -1894,7 +1935,7 @@ async def autofix(project_id: str, slot: str = None, user: dict = Depends(get_cu
                 raise
             except Exception as e:
                 await log_failure(db, "autofix_spine_margin", e, project_id=project_id, user_id=user["id"],
-                                   context={"slot": slot})
+                                   context={"slot": slot}, request_id=request_id)
 
         # Too few pixels for 300 DPI at the book's real size: AI Upscale it
         # (super-resolution network, see ai_superres.py) before the CMYK step.
@@ -1921,7 +1962,8 @@ async def autofix(project_id: str, slot: str = None, user: dict = Depends(get_cu
             raise
         except Exception as e:
             upscale_info = {"method": "failed", "reason": str(e)}
-            await log_failure(db, "autofix_upscale", e, project_id=project_id, user_id=user["id"], context={"slot": slot})
+            await log_failure(db, "autofix_upscale", e, project_id=project_id, user_id=user["id"], context={"slot": slot},
+                               request_id=request_id)
 
         # Convert to CMYK TIFF, clamped to this platform's total-ink-coverage limit
         fixed_name = f"{project_id}_{slot or 'cover'}_fixed_{uuid.uuid4().hex[:6]}.tif"
@@ -1933,7 +1975,8 @@ async def autofix(project_id: str, slot: str = None, user: dict = Depends(get_cu
             raise
         except Exception as e:
             await log_failure(db, "autofix_cmyk", e, project_id=project_id, user_id=user["id"],
-                               context={"file_ext": Path(file_path).suffix.lower(), "slot": slot})
+                               context={"file_ext": Path(file_path).suffix.lower(), "slot": slot},
+                               request_id=request_id)
             raise HTTPException(500, f"CMYK conversion failed: {e}")
         _remove_if_not_original(file_path)
         if margin_source_path != file_path:
@@ -2107,7 +2150,8 @@ def _tiebreak_picture(fp: Path, max_px: int = 1400) -> Optional[bytes]:
 
 
 @api_router.post("/projects/{project_id}/autofix/verified")
-async def autofix_verified(project_id: str, slot: str = None, stream: bool = True, user: dict = Depends(get_current_user)):
+async def autofix_verified(project_id: str, request: Request, slot: str = None, stream: bool = True,
+                           user: dict = Depends(get_current_user)):
     """Auto-fix with independent verification and live progress.
 
     stream=true (default) returns newline-delimited JSON events as each agent
@@ -2140,13 +2184,14 @@ async def autofix_verified(project_id: str, slot: str = None, stream: bool = Tru
             await db.projects.update_one({"_id": ObjectId(project_id)}, upd)
 
     async def log(stage, exc, context):
-        await log_failure(db, stage, exc, project_id=project_id, user_id=user["id"], context=context)
+        await log_failure(db, stage, exc, project_id=project_id, user_id=user["id"], context=context,
+                           request_id=_request_id(request))
 
     async def repair_fn():
         # Leave alone any rule the two scanners disagreed on and the tiebreaker didn't prove.
         token = _AUTOFIX_SKIP.set(frozenset(deps.skip_checks))
         try:
-            return await autofix(project_id=project_id, slot=slot, user=user)
+            return await _autofix(project_id=project_id, slot=slot, user=user, request_id=_request_id(request))
         finally:
             _AUTOFIX_SKIP.reset(token)
 
@@ -2379,14 +2424,15 @@ def _delete_project_files(project_id: str, p: dict) -> int:
     return removed
 
 
-async def _enforce_same_book(window: dict, p: dict, user_id: str) -> None:
+async def _enforce_same_book(window: dict, p: dict, user_id: str, request_id: str = "") -> None:
     """One book pass = one book (and its revisions). The first export records what the book says; later
     exports in the same window must be that book. See book_pass/fingerprint.py. Never blocks on a failure of
     its own -- an honest customer must not be stopped because fingerprinting hiccuped."""
     try:
         current = await run_with_timeout(book_pass.fingerprint.project_fingerprint, p, UPLOAD_DIR)
     except Exception as e:  # noqa: BLE001
-        await log_failure(db, "book_fingerprint", e, project_id=str(p["_id"]), user_id=user_id)
+        await log_failure(db, "book_fingerprint", e, project_id=str(p["_id"]), user_id=user_id,
+                           request_id=request_id)
         return
     stored = window.get("fingerprint")
     lock = await _title_lock(p)
@@ -2429,7 +2475,7 @@ async def _enforce_same_book(window: dict, p: dict, user_id: str) -> None:
         await db.book_credits.update_one({"credit_id": window["credit_id"]}, {"$set": {"fingerprint": merged}})
 
 
-async def _export_project_core(project_id: str, user: dict) -> dict:
+async def _export_project_core(project_id: str, user: dict, request_id: str = "") -> dict:
     """Core export logic, shared by the single-project export endpoint and
     batch_export(). acting `user` owns the project; billing (tier, usage
     counters, white-label branding) resolves through get_billing_user() so
@@ -2522,7 +2568,7 @@ async def _export_project_core(project_id: str, user: dict) -> dict:
             raise HTTPException(402, {"code": "book_required", "has_credit": e.has_credit, "msg": (
                 "Start this book to export (you have a book ready to use)." if e.has_credit
                 else f"To export, get a book — {book_pass.book_offer_text()}.")})
-        await _enforce_same_book(window, p, billing_user["id"])
+        await _enforce_same_book(window, p, billing_user["id"], request_id)
     if book_model:
         pass                                            # the legacy monthly/per-book/plan limits below do not apply
     elif not beta_bypass and used >= export_limit:
@@ -2618,7 +2664,7 @@ async def _export_project_core(project_id: str, user: dict) -> dict:
         except Exception as e:
             await log_failure(db, "export_build_pdf", e, project_id=project_id, user_id=user["id"],
                                context={"project_type": project_type, "part": "cover", "platform": p["platform"],
-                                        "from_pieces": from_pieces})
+                                        "from_pieces": from_pieces}, request_id=request_id)
             raise HTTPException(500, f"Export failed while building the cover PDF: {e}")
         finally:
             if assembled_path:
@@ -2659,7 +2705,8 @@ async def _export_project_core(project_id: str, user: dict) -> dict:
             raise
         except Exception as e:
             await log_failure(db, "export_build_pdf", e, project_id=project_id, user_id=user["id"],
-                               context={"project_type": project_type, "part": "interior", "platform": p["platform"], "file_ext": interior_ext})
+                               context={"project_type": project_type, "part": "interior", "platform": p["platform"], "file_ext": interior_ext},
+                               request_id=request_id)
             raise HTTPException(500, f"Export failed while building the interior PDF: {e}")
 
     if needs_case:
@@ -2687,7 +2734,8 @@ async def _export_project_core(project_id: str, user: dict) -> dict:
             raise
         except Exception as e:
             await log_failure(db, "export_build_pdf", e, project_id=project_id, user_id=user["id"],
-                               context={"project_type": project_type, "part": "case_wrap", "platform": p["platform"]})
+                               context={"project_type": project_type, "part": "case_wrap", "platform": p["platform"]},
+                               request_id=request_id)
             raise HTTPException(500, f"Export failed while building the case PDF: {e}")
 
     # Distributors require the cover, interior, and (for a dust-jacket book)
@@ -2804,8 +2852,8 @@ async def _export_project_core(project_id: str, user: dict) -> dict:
 
 
 @api_router.post("/projects/{project_id}/export")
-async def export_project(project_id: str, user: dict = Depends(get_current_user)):
-    return await _export_project_core(project_id, user)
+async def export_project(project_id: str, request: Request, user: dict = Depends(get_current_user)):
+    return await _export_project_core(project_id, user, _request_id(request))
 
 
 # Export as a background job. One export (building the print files + checking every page for SparkPrep
@@ -2817,7 +2865,8 @@ _EXPORT_JOB_TTL_S = 2 * 60 * 60
 
 
 @api_router.post("/projects/{project_id}/export-jobs")
-async def start_export_job(project_id: str, user: dict = Depends(get_current_user)):
+async def start_export_job(project_id: str, request: Request, user: dict = Depends(get_current_user)):
+    rid = _request_id(request)
     now = time.time()
     for jid in [j for j, v in _EXPORT_JOBS.items() if now - v["started"] > _EXPORT_JOB_TTL_S]:
         _EXPORT_JOBS.pop(jid, None)
@@ -2832,12 +2881,12 @@ async def start_export_job(project_id: str, user: dict = Depends(get_current_use
     async def run():
         try:
             async with work_line.export_turn(job_id):       # waits its turn if other books are exporting
-                job["result"] = await _export_project_core(project_id, user)
+                job["result"] = await _export_project_core(project_id, user, rid)
             job["status"] = "done"
         except HTTPException as e:
             job.update(status="error", status_code=e.status_code, detail=e.detail)
         except Exception as e:                    # noqa: BLE001
-            await log_failure(db, "export_job", e, project_id=project_id, user_id=user["id"])
+            await log_failure(db, "export_job", e, project_id=project_id, user_id=user["id"], request_id=rid)
             job.update(status="error", status_code=500, detail=f"Export failed: {e}")
 
     task = asyncio.create_task(run())
@@ -3061,7 +3110,7 @@ async def batch_audit(payload: BatchIn, user: dict = Depends(get_current_user)):
 
 
 @api_router.post("/projects/batch-export")
-async def batch_export(payload: BatchIn, user: dict = Depends(get_current_user)):
+async def batch_export(payload: BatchIn, request: Request, user: dict = Depends(get_current_user)):
     """Exports many of the caller's projects in one call and hands back a
     single zip -- the 'batch export' half of the Publisher/Studio feature.
     Each project's own per-book/monthly limits still apply; a project that
@@ -3075,7 +3124,7 @@ async def batch_export(payload: BatchIn, user: dict = Depends(get_current_user))
     exported_names = []
     for pid in payload.project_ids:
         try:
-            r = await _export_project_core(pid, user)
+            r = await _export_project_core(pid, user, _request_id(request))
             results.append({"project_id": pid, "ok": True, **r})
             exported_names.append(r["export_name"])
         except HTTPException as e:
@@ -3159,7 +3208,7 @@ ADVANCED_ALWAYS_FIXED_AT_EXPORT = {"pdfx1a_not_declared", "pdfx1a_missing_output
 
 async def _advanced_interior_repair_loop(
     project_id: str, p: dict, file_path: Path, original_path: Path,
-    trim_w: float, trim_h: float, platform_name: str, user_id: str,
+    trim_w: float, trim_h: float, platform_name: str, user_id: str, request_id: str = "",
 ) -> dict:
     """Bounded internal repair loop for ONE submitted Advanced Interior
     Check run: scan (up to ADVANCED_INTERIOR_MAX_PAGES pages) -> apply
@@ -3210,7 +3259,8 @@ async def _advanced_interior_repair_loop(
                 })
                 made_progress = True
             except Exception as e:
-                await log_failure(db, "advanced_interior_geometry_fix", e, project_id=project_id, user_id=user_id)
+                await log_failure(db, "advanced_interior_geometry_fix", e, project_id=project_id, user_id=user_id,
+                                   request_id=request_id)
 
         if genuinely_needs_gs and find_ghostscript():
             try:
@@ -3226,7 +3276,8 @@ async def _advanced_interior_repair_loop(
                 })
                 made_progress = True
             except Exception as e:
-                await log_failure(db, "advanced_interior_ghostscript_fix", e, project_id=project_id, user_id=user_id)
+                await log_failure(db, "advanced_interior_ghostscript_fix", e, project_id=project_id, user_id=user_id,
+                                   request_id=request_id)
 
         if not made_progress:
             break  # every repair attempt this pass failed -- stop rather than spin
@@ -3406,7 +3457,7 @@ async def interior_check_verify(project_id: str, session_id: str, user: dict = D
 
 
 @api_router.post("/projects/{project_id}/interior-check/run")
-async def interior_check_run(project_id: str, user: dict = Depends(get_current_user)):
+async def interior_check_run(project_id: str, request: Request, user: dict = Depends(get_current_user)):
     """Submits ONE Advanced Interior Check run: scans up to
     ADVANCED_INTERIOR_MAX_PAGES pages, repairs whatever SparkPrep can
     safely fix via a bounded internal loop, rechecks, and returns exactly
@@ -3465,6 +3516,7 @@ async def interior_check_run(project_id: str, user: dict = Depends(get_current_u
     result = await _advanced_interior_repair_loop(
         project_id, p, file_path, original_path,
         trim["w"], trim["h"], plat.get("name", "your distributor"), user["id"],
+        _request_id(request),
     )
     finished_at = datetime.now(timezone.utc).isoformat()
 
@@ -3837,19 +3889,27 @@ async def manuscript_templates():
 
 
 @api_router.post("/manuscript/upload-docx")
-async def manuscript_upload_docx(file: UploadFile = File(...), project_id: Optional[str] = Form(None), user: dict = Depends(get_current_user)):
+async def manuscript_upload_docx(request: Request, file: UploadFile = File(...), project_id: Optional[str] = Form(None),
+                               user: dict = Depends(get_current_user)):
     """Extracts text and chapter structure from an uploaded .docx manuscript
     so it can be composed into a print-ready interior -- this is the real
     'regular people write in Word' path, distinct from manually typing/
     pasting into the source_text field below.
     """
-    if not file.filename.lower().endswith(".docx"):
+    ext = Path(file.filename or "").suffix.lower()
+    _track_upload(request, file, ext=ext, project_id=project_id or "")
+    if not (file.filename or "").lower().endswith(".docx"):
         raise HTTPException(400, "Only .docx files are supported. (Older .doc files must be re-saved as .docx first -- Word does this automatically via File > Save As.)")
+    size = None
     try:
         contents = await file.read()
+        size = len(contents)
         result = extract_manuscript_text(io.BytesIO(contents))
         images = extract_embedded_images(contents)
     except Exception as e:
+        await log_failure(db, "manuscript_upload_docx", e, project_id=project_id, user_id=user["id"],
+                           context={"filename": file.filename, "ext": ext, "size_bytes": size},
+                           request_id=_request_id(request))
         raise HTTPException(400, f"Could not read this .docx file: {e}")
 
     saved_images = []
@@ -4021,7 +4081,8 @@ async def interior_preview(body: InteriorDocIn, request: Request):
             except HTTPException:
                 raise
             except Exception as e:
-                await log_failure(db, "interior_preview", e, context={"style": body.style})
+                await log_failure(db, "interior_preview", e, context={"style": body.style},
+                                   request_id=_request_id(request))
                 raise HTTPException(400, f"Couldn't lay out these pages: {e}")
         meta_f.write_text(_json.dumps(meta))
         _sweep_interior_previews()
@@ -4063,6 +4124,8 @@ async def _sweep_interior_images():
 @api_router.post("/interior/images")
 async def interior_image_upload(request: Request, file: UploadFile = File(...)):
     """A picture for the inside pages. Free like the rest of the studio (no sign-in), limited per connection."""
+    ext = Path(file.filename or "").suffix.lower()
+    _track_upload(request, file, ext=ext)
     ip = _client_ip(request)
     now = datetime.now(timezone.utc).timestamp()
     guard = await db.interior_image_guard.find_one({"ip": ip}) or {}
@@ -4075,12 +4138,18 @@ async def interior_image_upload(request: Request, file: UploadFile = File(...)):
     else:
         await db.interior_image_guard.insert_one({"ip": ip, "times": recent})
     raw = await file.read(INTERIOR_IMAGE_MAX_BYTES + 1)
+    size = len(raw)
     if len(raw) > INTERIOR_IMAGE_MAX_BYTES:
         raise HTTPException(413, "This picture is over 25 MB. Save a smaller copy and try again.")
     try:
         info = await asyncio.to_thread(interior_studio.save_image, raw, INTERIOR_IMAGE_DIR)
     except ValueError as e:
         raise HTTPException(400, str(e))
+    except Exception as e:
+        await log_failure(db, "interior_image_upload", e,
+                           context={"filename": file.filename, "ext": ext, "size_bytes": size},
+                           request_id=_request_id(request))
+        raise HTTPException(500, "Couldn't save this picture. Try another copy.")
     try:
         await _sweep_interior_images()
     except Exception as e:  # noqa: BLE001 - housekeeping must never fail an upload
@@ -4128,7 +4197,8 @@ async def interior_studio_send(project_id: str, body: InteriorDocIn, request: Re
         except HTTPException:
             raise
         except Exception as e:
-            await log_failure(db, "interior_studio_send", e, project_id=project_id, user_id=user["id"])
+            await log_failure(db, "interior_studio_send", e, project_id=project_id, user_id=user["id"],
+                               request_id=_request_id(request))
             raise HTTPException(400, f"Couldn't typeset this book: {e}")
     await db.projects.update_one({"_id": ObjectId(project_id)}, {"$set": {
         "interior_studio_doc": body.model_dump(),
@@ -4137,7 +4207,7 @@ async def interior_studio_send(project_id: str, body: InteriorDocIn, request: Re
     title = (body.details.get("title") or p.get("name") or "Book").strip()
     result = await _store_slot_file(p, user, project_id, "interior", file_path, file_id,
                                     f"{re.sub(r'[^A-Za-z0-9 _-]+', '', title)[:60] or 'Book'} interior.pdf",
-                                    "interior_studio")
+                                    "interior_studio", request_id=_request_id(request))
     result["interior_studio"] = {**meta, "notes": _interior_notes(meta, platform)}
     return result
 
@@ -4293,29 +4363,34 @@ async def generate_blurb(payload: BlurbIn, user: dict = Depends(get_current_user
 
 # ---- Publisher Template Upload ----
 @api_router.post("/projects/{project_id}/template-upload")
-async def upload_publisher_template(project_id: str, file: UploadFile = File(...), user: dict = Depends(get_current_user)):
+async def upload_publisher_template(project_id: str, request: Request, file: UploadFile = File(...),
+                                    user: dict = Depends(get_current_user)):
     """Accept an IngramSpark/KDP/etc. publisher template file (PDF preferred).
     Analyzes it to auto-detect trim dimensions and stores it as the project's blueprint reference.
     """
+    ext = Path(file.filename or "").suffix.lower()
+    _track_upload(request, file, ext=ext, project_id=project_id)
     p = await db.projects.find_one({"_id": ObjectId(project_id), "user_id": user["id"]})
     if not p:
         raise HTTPException(404, "Project not found")
 
-    ext = Path(file.filename).suffix.lower()
     if ext not in {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff"}:
         raise HTTPException(400, "Publisher templates must be PDF or image files")
 
     file_id = f"{project_id}_tmpl_{uuid.uuid4().hex[:8]}{ext}"
     file_path = UPLOAD_DIR / file_id
+    size = 0
     with open(file_path, "wb") as f:
         while chunk := await file.read(1024 * 1024):
+            size += len(chunk)
             f.write(chunk)
 
     try:
         metadata = analyze_file(str(file_path))
     except Exception as e:
         await log_failure(db, "template_upload_analyze", e, project_id=project_id, user_id=user["id"],
-                           context={"filename": file.filename, "ext": ext})
+                           context={"filename": file.filename, "ext": ext, "size_bytes": size},
+                           request_id=_request_id(request))
         raise HTTPException(500, f"Couldn't analyze this template file: {e}")
     metadata["original_filename"] = file.filename
     metadata["stored_filename"] = file_id
@@ -4346,7 +4421,8 @@ async def upload_publisher_template(project_id: str, file: UploadFile = File(...
             logging.exception("template interpretation failed for %s", file_id)
             detected_spec = {"error": str(e)}
             await log_failure(db, "template_interpretation", e, project_id=project_id, user_id=user["id"],
-                               context={"filename": file.filename})
+                               context={"filename": file.filename, "ext": ext, "size_bytes": size},
+                               request_id=_request_id(request))
 
     await db.projects.update_one(
         {"_id": ObjectId(project_id)},
@@ -4372,10 +4448,12 @@ ALLOWED_SLOTS = {"front_cover", "back_cover", "spine", "interior", "full_wrap", 
 async def _store_slot_file(p: dict, user: dict, project_id: str, slot: str, file_path: Path, file_id: str,
                            original_filename: str, source: Optional[str] = None,
                            raw_manuscript_stored_filename: Optional[str] = None,
-                           compose_warnings: Optional[list] = None) -> dict:
+                           compose_warnings: Optional[list] = None,
+                           request_id: str = "") -> dict:
     """Analyzes a file already saved in UPLOAD_DIR, runs the slot's checks and makes it the slot's current file
     (used by a direct upload and by the Interior Studio's typeset book)."""
     ext = Path(original_filename).suffix.lower()
+    size = file_path.stat().st_size if file_path.exists() else None
     try:
         metadata = analyze_file(str(file_path))
         metadata["original_filename"] = original_filename
@@ -4409,7 +4487,8 @@ async def _store_slot_file(p: dict, user: dict, project_id: str, slot: str, file
         raise
     except Exception as e:
         await log_failure(db, "slot_upload_analyze", e, project_id=project_id, user_id=user["id"],
-                           context={"filename": original_filename, "ext": ext, "slot": slot})
+                           context={"filename": original_filename, "ext": ext, "slot": slot, "size_bytes": size},
+                           request_id=request_id)
         raise HTTPException(500, f"Couldn't analyze this file: {e}. It may be corrupted or an unsupported variant of {ext}.")
 
     slots = p.get("slots") or {}
@@ -4454,8 +4533,10 @@ async def _store_slot_file(p: dict, user: dict, project_id: str, slot: str, file
 
 
 @api_router.post("/projects/{project_id}/slot-upload/{slot}")
-async def slot_upload(project_id: str, slot: str, file: UploadFile = File(...), source: Optional[str] = Form(None),
-                      user: dict = Depends(get_current_user)):
+async def slot_upload(project_id: str, slot: str, request: Request, file: UploadFile = File(...),
+                      source: Optional[str] = Form(None), user: dict = Depends(get_current_user)):
+    ext = Path(file.filename or "").suffix.lower()
+    _track_upload(request, file, ext=ext, slot=slot, project_id=project_id)
     if slot not in ALLOWED_SLOTS:
         raise HTTPException(400, f"Unknown slot: {slot}")
     p = await db.projects.find_one({"_id": ObjectId(project_id), "user_id": user["id"]})
@@ -4470,7 +4551,6 @@ async def slot_upload(project_id: str, slot: str, file: UploadFile = File(...), 
     if _free_pass(user, billing_user):
         max_mb = 1024
 
-    ext = Path(file.filename).suffix.lower()
     # A book-only project's interior slot also accepts a Word doc or plain-
     # text manuscript, not just a PDF -- most authors don't have a print-
     # ready PDF sitting around, they have a Word file. It gets converted
@@ -4530,7 +4610,8 @@ async def slot_upload(project_id: str, slot: str, file: UploadFile = File(...), 
             raise
         except Exception as e:
             await log_failure(db, "slot_upload_compose", e, project_id=project_id, user_id=user["id"],
-                               context={"filename": file.filename, "ext": ext, "slot": slot})
+                               context={"filename": file.filename, "ext": ext, "slot": slot, "size_bytes": size},
+                               request_id=_request_id(request))
             raise HTTPException(400, f"Couldn't convert this file into a print-ready interior: {e}")
         # The raw .docx/.txt is the customer's actual source manuscript --
         # preserved on disk (not deleted as a mere "staging step" the way
@@ -4543,7 +4624,7 @@ async def slot_upload(project_id: str, slot: str, file: UploadFile = File(...), 
         raw_manuscript_stored_filename = None
 
     return await _store_slot_file(p, user, project_id, slot, file_path, file_id, file.filename, source,
-                                  raw_manuscript_stored_filename, compose_warnings)
+                                  raw_manuscript_stored_filename, compose_warnings, request_id=_request_id(request))
 
 
 # Checks the export re-verifies on the final files -- a source-file warning in one of these areas is
@@ -4854,7 +4935,8 @@ def _make_suggested_fix(p: dict, slot: str, issue_id: str, src: Path, out_base: 
 
 
 @api_router.post("/projects/{project_id}/suggested-fix")
-async def create_suggested_fix(project_id: str, payload: SuggestedFixIn, user: dict = Depends(get_current_user)):
+async def create_suggested_fix(project_id: str, request: Request, payload: SuggestedFixIn,
+                               user: dict = Depends(get_current_user)):
     import suggested_fixes as sf
     p = await db.projects.find_one({"_id": ObjectId(project_id), "user_id": user["id"]})
     if not p:
@@ -4874,7 +4956,8 @@ async def create_suggested_fix(project_id: str, payload: SuggestedFixIn, user: d
         raise
     except Exception as e:
         await log_failure(db, "suggested_fix", e, project_id=project_id, user_id=user["id"],
-                          context={"slot": payload.slot, "issue_id": payload.issue_id})
+                          context={"slot": payload.slot, "issue_id": payload.issue_id},
+                          request_id=_request_id(request))
         return {"offered": False, "issue_id": payload.issue_id,
                 "reason": "SparkPrep couldn't make a suggested fix for this file. You can upload your own fix instead."}
     # Only one pending suggestion per slot: drop any older one.
@@ -5363,7 +5446,8 @@ def _case_wrap_geometry(p: dict) -> dict:
 
 
 @api_router.post("/projects/{project_id}/ai-enhance/{slot}")
-async def ai_enhance_image(project_id: str, slot: str, user: dict = Depends(get_current_user)):
+async def ai_enhance_image(project_id: str, slot: str, request: Request,
+                           user: dict = Depends(get_current_user)):
     """'AI Upscale' fix option for a low-DPI compliance failure: enlarges the
     existing slot image to the exact pixel size needed for 300 DPI at this
     project's trim + bleed. A super-resolution neural network (FSRCNN, see
@@ -5408,7 +5492,8 @@ async def ai_enhance_image(project_id: str, slot: str, user: dict = Depends(get_
     except HTTPException:
         raise
     except Exception as e:
-        await log_failure(db, "ai_enhance", e, project_id=project_id, user_id=user["id"], context={"slot": slot})
+        await log_failure(db, "ai_enhance", e, project_id=project_id, user_id=user["id"], context={"slot": slot},
+                           request_id=_request_id(request))
         raise HTTPException(502, f"AI Upscale failed: {e}")
 
     file_id = f"{project_id}_{slot}_enhanced_{uuid.uuid4().hex[:6]}.jpg"
@@ -5520,7 +5605,8 @@ async def slot_preview(project_id: str, slot: str, request: Request):
         return _render_web_preview(fp, STUDIO_PREVIEW_MAX_PX if _studio_made(slot_data) else None)
     except Exception as e:
         await log_failure(db, "slot_preview_render", e, project_id=project_id, user_id=user_id,
-                           context={"slot": slot, "filename": slot_data["stored_filename"]})
+                           context={"slot": slot, "filename": slot_data["stored_filename"]},
+                           request_id=_request_id(request))
         raise HTTPException(500, f"Couldn't render a preview of this file: {e}")
 
 
@@ -5640,28 +5726,35 @@ async def audit_start(payload: AuditStart):
 
 
 @api_router.post("/audit/{audit_id}/template-upload")
-async def audit_template_upload(audit_id: str, file: UploadFile = File(...)):
+async def audit_template_upload(audit_id: str, request: Request, file: UploadFile = File(...)):
     """Lets a person upload their publisher's own blank template PDF (the
     kind IngramSpark/KDP provide as a design guide) right at the start of
     the no-signup audit flow, so their file gets checked against the
     real, current trim/spine/bleed numbers read out of that template --
     instead of a static best-guess preset selected from a dropdown.
     """
+    ext = Path(file.filename or "").suffix.lower()
+    _track_upload(request, file, ext=ext, audit_id=audit_id)
     a = await db.audits.find_one({"audit_id": audit_id})
     if not a:
         raise HTTPException(404, "Audit not found -- start an audit first.")
-    if not file.filename.lower().endswith(".pdf"):
+    if not (file.filename or "").lower().endswith(".pdf"):
         raise HTTPException(400, "Please upload the publisher's template as a PDF.")
 
     file_id = f"{audit_id}_tmpl_{uuid.uuid4().hex[:8]}.pdf"
     file_path = UPLOAD_DIR / file_id
     file_path.parent.mkdir(parents=True, exist_ok=True)
-    file_path.write_bytes(await file.read())
+    raw = await file.read()
+    size = len(raw)
+    file_path.write_bytes(raw)
 
     try:
         detected_spec = interpret_publisher_template(file_id, file_path, file.filename)
     except Exception as e:
         logging.exception("template interpretation failed for %s", file_id)
+        await log_failure(db, "audit_template_upload", e,
+                           context={"audit_id": audit_id, "filename": file.filename, "ext": ext, "size_bytes": size},
+                           request_id=_request_id(request))
         raise HTTPException(400, f"Could not read this template: {e}")
 
     await db.audits.update_one(
@@ -5823,11 +5916,12 @@ async def _ensure_audit_built(a: dict) -> dict:
 
 
 @api_router.post("/audit/{audit_id}/upload")
-async def audit_upload(audit_id: str, file: UploadFile = File(...)):
+async def audit_upload(audit_id: str, request: Request, file: UploadFile = File(...)):
+    ext = Path(file.filename or "").suffix.lower()
+    _track_upload(request, file, ext=ext, audit_id=audit_id)
     a = await db.audits.find_one({"audit_id": audit_id})
     if not a:
         raise HTTPException(404, "Audit not found")
-    ext = Path(file.filename).suffix.lower()
     if ext not in {".pdf", ".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp"}:
         raise HTTPException(400, "Unsupported file type")
 
@@ -5860,7 +5954,15 @@ async def audit_upload(audit_id: str, file: UploadFile = File(...)):
     # ink-coverage scan) runs in one worker thread under one time budget --
     # see run_with_timeout's docstring for why a bare asyncio.wait_for
     # around this wouldn't actually enforce anything.
-    metadata, findings = await run_with_timeout(_run_audit_checks)
+    try:
+        metadata, findings = await run_with_timeout(_run_audit_checks)
+    except HTTPException:
+        raise
+    except Exception as e:
+        await log_failure(db, "audit_upload", e,
+                           context={"audit_id": audit_id, "filename": file.filename, "ext": ext, "size_bytes": size},
+                           request_id=_request_id(request))
+        raise HTTPException(500, f"Couldn't analyze this file: {e}. It may be corrupted or an unsupported variant of {ext}.")
     summary = audit_summary(findings)
 
     await db.audits.update_one(
@@ -6703,7 +6805,8 @@ api_router.include_router(book_pass.build_router(db=db, get_current_user=get_cur
 api_router.include_router(author_studio.build_router(db=db, get_current_user=get_current_user, stripe=stripe,
                                                      data_dir=DATA_DIR, is_admin=is_admin_user))
 # Site traffic tracker: POST /api/pv (public beacon from /track.js), GET /api/admin/traffic (owner only).
-api_router.include_router(traffic.build_router(db=db, require_admin=require_admin, client_ip=_client_ip))
+api_router.include_router(traffic.build_router(db=db, require_admin=require_admin, client_ip=_client_ip,
+                                              admin_email=lambda: ADMIN_EMAIL))
 
 
 # Site Insights (owner's ask, 2026-11-27): funnel steps, trouble visitors hit, what's working.
@@ -6717,7 +6820,8 @@ async def _insights_paid_count(start_day: str) -> int:
 
 
 _insights_record = site_insights.install_routes(api_router, db=db, require_admin=require_admin,
-                                                client_ip=_client_ip, paid_counter=_insights_paid_count)
+                                                client_ip=_client_ip, paid_counter=_insights_paid_count,
+                                                admin_email=lambda: ADMIN_EMAIL)
 # ---- Database backups (owner's rule, 2026-09-29: no lockout or accident can ever cost SparkPrep its customers)
 # Every collection, exported to one gzip'd JSON file (Mongo-exact types via bson.json_util, so a restore brings
 # back real ObjectIds and dates). Nightly copies stay on the server (last BACKUP_KEEP); the admin page's

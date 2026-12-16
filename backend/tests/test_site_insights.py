@@ -6,7 +6,7 @@ import os
 import sys
 import tempfile
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 os.environ.update(DATA_DIR=tempfile.mkdtemp(prefix="sp_insights_"), USE_MEMORY_DB="1", JWT_SECRET="insights-test-" + "x" * 32)
@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import server  # noqa: E402
 import site_insights  # noqa: E402
+from bson import ObjectId  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 ADMIN = "insights-owner@example.com"
@@ -27,6 +28,9 @@ def _settle():
 def test_rules():
     assert site_insights.step_for("POST", "/api/audit/abc123/upload", 200) == "uploaded"
     assert site_insights.step_for("POST", "/api/audit/abc123/upload", 500) is None
+    assert site_insights.step_for("POST", "/api/audit/abc123/template-upload", 200) == "uploaded_file"
+    assert site_insights.step_for("POST", "/api/projects/p1/slot-upload/front_cover", 200) == "uploaded_file"
+    assert site_insights.step_for("POST", "/api/projects/p1/upload", 200) == "uploaded_file"
     assert site_insights.step_for("POST", "/api/audit/abc/claim-free-email", 200) == "saw_results"
     assert site_insights.step_for("POST", "/api/auth/register", 200) == "signed_up"
     assert site_insights.step_for("POST", "/api/payments/book-pass", 200) == "opened_checkout"
@@ -60,6 +64,243 @@ def test_summary_funnel_and_drop():
     assert ("Home page", 3) in out["exit_pages"]
     assert any(e["type"] == "trouble" for jr in out["journeys"] for e in jr["events"])
     assert out["headlines"]
+
+
+def test_summary_keeps_owner_and_second_brain_out_of_real_funnel():
+    day = "2026-11-27"
+    views = [
+        {"day": day, "at": f"{day}T10:00:00+00:00", "visitor": "real", "event": "pageview", "path": "/",
+         "source": "Google", "source_kind": "Search", "device": "Phone", "visitor_kind": "real_user"},
+        {"day": day, "at": f"{day}T10:00:01+00:00", "visitor": "owner", "event": "pageview", "path": "/audit",
+         "source": "", "source_kind": "Internal", "device": "Computer", "visitor_kind": "owner"},
+        {"day": day, "at": f"{day}T10:00:02+00:00", "visitor": "sb", "event": "pageview", "path": "/",
+         "source": "Direct / typed in", "source_kind": "Direct", "device": "Computer", "visitor_kind": "second_brain"},
+    ]
+    steps = [
+        {"day": day, "at": f"{day}T10:01:00+00:00", "visitor": "real", "step": "uploaded", "path": "/api/audit/:id/upload", "visitor_kind": "real_user"},
+        {"day": day, "at": f"{day}T10:01:01+00:00", "visitor": "owner", "step": "uploaded", "path": "/api/audit/:id/upload", "visitor_kind": "owner"},
+    ]
+    trouble = [
+        {"day": day, "at": f"{day}T10:02:00+00:00", "visitor": "owner", "kind": "api", "status": 400,
+         "where": "Free check: upload", "message": "Bad file", "path": "/api/audit/:id/upload", "page": "",
+         "visitor_kind": "owner", "request_id": "req-owner12345",
+         "upload": {"filename": "owner.pdf", "content_type": "application/pdf", "size_bytes": 123}},
+        {"day": day, "at": f"{day}T10:02:01+00:00", "visitor": "real", "kind": "api", "status": 400,
+         "where": "Free check: upload", "message": "Bad file", "path": "/api/audit/:id/upload", "page": "",
+         "visitor_kind": "real_user", "request_id": "req-real123456",
+         "upload": {"filename": "bad.txt", "content_type": "text/plain", "size_bytes": 5}},
+    ]
+    out = site_insights.summarize(views, steps, trouble, day_list=[day],
+                                  now=datetime(2026, 11, 27, 10, 5, tzinfo=timezone.utc))
+    f = {r["key"]: r["count"] for r in out["funnel"]}
+    assert out["totals"]["visitors"] == 1 and f["visited"] == 1 and f["uploaded"] == 1
+    assert out["totals"]["hit_trouble"] == 1 and out["totals"]["trouble_events"] == 2
+    assert out["by_kind"]["owner"]["visitors"] == 1 and out["by_kind"]["owner"]["trouble_events"] == 1
+    assert out["by_kind"]["second_brain"]["visitors"] == 1
+    g = out["trouble"][0]
+    assert g["kinds"] == ["owner", "real_user"]
+    assert "req-owner12345" in g["request_ids"] and "req-real123456" in g["request_ids"]
+    assert {u["filename"] for u in g["uploads"]} == {"owner.pdf", "bad.txt"}
+    assert {jr["visitor_kind"] for jr in out["journeys"]} == {"real_user", "owner", "second_brain"}
+
+
+def test_summary_attaches_matching_failure_entries():
+    day = "2026-11-27"
+    trouble = [{"day": day, "at": f"{day}T10:02:00+00:00", "visitor": "real", "kind": "api", "status": 500,
+                "where": "Free check: upload", "message": "Could not analyze", "path": "/api/audit/:id/upload",
+                "page": "", "visitor_kind": "real_user", "request_id": "req-failure12345"}]
+    failures = [
+        {"timestamp": f"{day}T10:02:01+00:00", "stage": "audit_upload", "error_type": "RuntimeError",
+         "message": "failed for jo@example.com", "request_id": "req-failure12345",
+         "traceback": "secret traceback", "context": {"filename": "private.pdf"}},
+        {"timestamp": f"{day}T10:02:02+00:00", "stage": "other_stage", "error_type": "ValueError",
+         "message": "different request", "request_id": "req-unrelated1234"},
+    ]
+    out = site_insights.summarize([], [], trouble, day_list=[day], failures=failures,
+                                  now=datetime(2026, 11, 27, 10, 5, tzinfo=timezone.utc))
+    group = out["trouble"][0]
+    assert group["failure_count"] == 1
+    assert group["failures"] == [{"timestamp": f"{day}T10:02:01+00:00", "stage": "audit_upload",
+                                  "error_type": "RuntimeError", "message": "failed for [email]",
+                                  "request_id": "req-failure12345"}]
+    assert "secret traceback" not in str(out) and "private.pdf" not in str(out)
+    assert out["background_failure_count"] == 1
+    assert out["background_failures"][0]["request_id"] == "req-unrelated1234"
+
+
+def test_summary_lists_background_failures_without_trouble():
+    day = "2026-11-27"
+    failures = [{"timestamp": f"{day}T10:04:00+00:00", "stage": "export_job", "error_type": "RuntimeError",
+                 "message": "export failed for jo@example.com", "request_id": "req-export123456",
+                 "traceback": "secret traceback", "context": {"project": "private"}}]
+    out = site_insights.summarize([], [], [], day_list=[day], failures=failures,
+                                  now=datetime(2026, 11, 27, 10, 5, tzinfo=timezone.utc))
+    assert out["background_failure_count"] == 1
+    assert out["background_failures"] == [{
+        "timestamp": f"{day}T10:04:00+00:00", "stage": "export_job", "error_type": "RuntimeError",
+        "message": "export failed for [email]", "request_id": "req-export123456"}]
+    assert "secret traceback" not in str(out) and "private" not in str(out)
+
+
+def test_client_request_ids_are_ignored():
+    forged = "client-made-request-id"
+    with TestClient(server.app) as c:
+        crash = c.post("/api/trouble", json={"k": "crash", "m": "x", "p": "/x", "rid": forged},
+                       headers={"x-forwarded-for": "10.9.9.4", "user-agent": CHROME, "x-request-id": forged})
+        assert crash.status_code == 200
+        rid = crash.headers.get("x-request-id")
+        assert rid and rid != forged and len(rid) == 32
+        assert crash.json()["request_id"] == rid
+        _settle()
+        assert not any(t.get("request_id") == forged for t in server.db.site_trouble._docs)
+        assert any(t.get("kind") == "crash" and t.get("request_id") == rid
+                   for t in server.db.site_trouble._docs)
+        audit = c.post("/api/audit/start", json={}, headers={"x-request-id": forged})
+        assert audit.status_code == 200
+        assert audit.headers.get("x-request-id") not in (None, forged)
+
+
+def test_upload_context_is_safe():
+    class Req:
+        scope = {"state": {}}
+
+    ctx = site_insights.set_upload_context(Req(), filename="C:\\Users\\me\\my book.pdf",
+                                           content_type="application/pdf", size=123, project_id="p1")
+    assert ctx == {"filename": "my book.pdf", "content_type": "application/pdf", "size_bytes": 123,
+                   "project_id": "p1"}
+    assert "Users" not in str(ctx)
+    long_name = site_insights.set_upload_context(Req(), filename="my_very_long_manuscript_filename_final.pdf")
+    assert long_name["filename"] == "my_very_long_manuscript_filename_final.pdf"
+    private_name = site_insights.set_upload_context(Req(), filename="jo@example.com-book.pdf")
+    assert "@" not in private_name["filename"] and "example" not in private_name["filename"]
+
+
+def test_upload_details_and_request_ids():
+    with TestClient(server.app) as c:
+        audit_id = c.post("/api/audit/start", json={}).json()["audit_id"]
+        r = c.post(f"/api/audit/{audit_id}/upload", files={"file": ("bad_upload.txt", b"hello", "text/plain")},
+                   headers={"x-forwarded-for": "10.9.9.7", "user-agent": CHROME})
+        assert r.status_code == 400
+        rid = r.headers.get("x-request-id")
+        assert rid
+        _settle()
+        docs = [d for d in server.db.site_trouble._docs if (d.get("upload") or {}).get("filename") == "bad_upload.txt"]
+        assert docs
+        d = docs[-1]
+        assert d["request_id"] == rid
+        assert d["visitor_kind"] == "real_user" and d["where"] == "Free check: upload"
+        assert d["upload"]["content_type"] == "text/plain" and d["upload"]["size_bytes"] == 5
+        assert d["upload"]["ext"] == ".txt" and d["upload"]["audit_id"] == audit_id
+        assert "10.9.9" not in str(d) and "hello" not in str(d)
+        crash = c.post("/api/trouble", json={"k": "crash", "m": "x", "p": "/x"},
+                       headers={"x-forwarded-for": "10.9.9.6", "user-agent": CHROME})
+        assert crash.headers.get("x-request-id")
+        assert crash.json()["request_id"] == crash.headers["x-request-id"]
+        _settle()
+        assert any(t.get("kind") == "crash" and t.get("request_id") == crash.json()["request_id"]
+                   and t.get("visitor_kind") == "real_user" for t in server.db.site_trouble._docs)
+
+
+def test_failure_log_matches_request_id(monkeypatch):
+    admin = "failure-owner@example.com"
+    asyncio.run(server.db.users.insert_one({"email": admin, "password_hash": server.hash_password("RightPass123!"),
+                                            "name": "T", "tier": "free", "created_at": datetime.now(timezone.utc).isoformat(),
+                                            "exports_this_month": 0, "books_this_month": 0}))
+    monkeypatch.setattr(server, "ADMIN_EMAIL", admin)
+
+    def broken_analyze(*args, **kwargs):
+        raise RuntimeError("broken analyzer")
+
+    monkeypatch.setattr(server, "analyze_file", broken_analyze)
+    with TestClient(server.app) as c:
+        audit_id = c.post("/api/audit/start", json={}).json()["audit_id"]
+        before = len(server.db.failure_log._docs)
+        r = c.post(f"/api/audit/{audit_id}/upload", files={"file": ("book.pdf", b"%PDF-1.4", "application/pdf")},
+                   headers={"x-forwarded-for": "10.9.9.5", "user-agent": CHROME})
+        assert r.status_code == 500
+        rid = r.headers.get("x-request-id")
+        assert rid
+        entry = next(d for d in server.db.failure_log._docs[before:] if d.get("stage") == "audit_upload")
+        assert entry["request_id"] == rid and entry["error_type"] == "RuntimeError"
+        _settle()
+        tok = c.post("/api/auth/login", json={"email": admin, "password": "RightPass123!"}).json()["token"]
+        data = c.get("/api/admin/insights?days=1", headers={"Authorization": f"Bearer {tok}"}).json()
+        group = next(g for g in data["trouble"] if rid in g["request_ids"])
+        assert group["failure_count"] >= 1
+        assert group["failures"][0]["stage"] == "audit_upload"
+        assert group["failures"][0]["request_id"] == rid
+
+
+def test_background_export_failure_shows_after_successful_start(monkeypatch):
+    owner = "job-owner@example.com"
+    author = "job-author@example.com"
+    for email in (owner, author):
+        asyncio.run(server.db.users.insert_one({
+            "email": email, "password_hash": server.hash_password("RightPass123!"),
+            "name": "T", "tier": "free", "created_at": datetime.now(timezone.utc).isoformat(),
+            "exports_this_month": 0, "books_this_month": 0}))
+    monkeypatch.setattr(server, "ADMIN_EMAIL", owner)
+    author_id = str(asyncio.run(server.db.users.find_one({"email": author}))["_id"])
+    project_id = ObjectId()
+    asyncio.run(server.db.projects.insert_one({"_id": project_id, "user_id": author_id, "name": "Job Book"}))
+
+    async def broken_export(*args, **kwargs):
+        raise RuntimeError("export failed for jo@example.com")
+
+    monkeypatch.setattr(server, "_export_project_core", broken_export)
+    with TestClient(server.app) as c:
+        tok = c.post("/api/auth/login", json={"email": author, "password": "RightPass123!"}).json()["token"]
+        before = len(server.db.failure_log._docs)
+        r = c.post(f"/api/projects/{project_id}/export-jobs",
+                   headers={"Authorization": f"Bearer {tok}", "x-request-id": "client-export-id"})
+        assert r.status_code == 200
+        rid = r.headers.get("x-request-id")
+        assert rid and rid != "client-export-id" and len(rid) == 32
+        entry = None
+        for _ in range(100):
+            found = [d for d in server.db.failure_log._docs[before:]
+                     if d.get("stage") == "export_job" and d.get("request_id") == rid]
+            if found:
+                entry = found[-1]
+                break
+            time.sleep(0.05)
+        assert entry and entry["error_type"] == "RuntimeError"
+
+        owner_tok = c.post("/api/auth/login", json={"email": owner, "password": "RightPass123!"}).json()["token"]
+        data = c.get("/api/admin/insights?days=1", headers={"Authorization": f"Bearer {owner_tok}"}).json()
+        assert data["background_failure_count"] >= 1
+        item = next(f for f in data["background_failures"] if f["request_id"] == rid)
+        assert item["stage"] == "export_job" and item["error_type"] == "RuntimeError"
+        assert "jo@example.com" not in item["message"] and "[email]" in item["message"]
+        assert "traceback" not in item and "context" not in item
+        assert not any(rid in g["request_ids"] for g in data["trouble"])
+
+
+def test_insights_failure_query_is_date_bounded(monkeypatch):
+    admin = "date-owner@example.com"
+    asyncio.run(server.db.users.insert_one({"email": admin, "password_hash": server.hash_password("RightPass123!"),
+                                            "name": "T", "tier": "free", "created_at": datetime.now(timezone.utc).isoformat(),
+                                            "exports_this_month": 0, "books_this_month": 0}))
+    monkeypatch.setattr(server, "ADMIN_EMAIL", admin)
+    now = datetime.now(timezone.utc)
+    old_at = (now - timedelta(days=10)).isoformat()
+    new_at = now.isoformat()
+    old_rid, new_rid = "req-oldfailure123", "req-newfailure123"
+    asyncio.run(server.db.failure_log.insert_many([
+        {"timestamp": old_at, "stage": "export_job", "error_type": "RuntimeError", "message": "old",
+         "request_id": old_rid, "traceback": "", "context": {}},
+        {"timestamp": new_at, "stage": "export_job", "error_type": "RuntimeError", "message": "new",
+         "request_id": new_rid, "traceback": "", "context": {}},
+    ]))
+    try:
+        with TestClient(server.app) as c:
+            tok = c.post("/api/auth/login", json={"email": admin, "password": "RightPass123!"}).json()["token"]
+            data = c.get("/api/admin/insights?days=1", headers={"Authorization": f"Bearer {tok}"}).json()
+        rids = {f["request_id"] for f in data["background_failures"]}
+        assert new_rid in rids and old_rid not in rids
+    finally:
+        server.db.failure_log._docs[:] = [d for d in server.db.failure_log._docs
+                                          if d.get("request_id") not in (old_rid, new_rid)]
 
 
 def test_watcher_records_and_owner_only(monkeypatch):

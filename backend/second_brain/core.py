@@ -236,7 +236,9 @@ async def _build_context(db, cycle: dict) -> dict:
     return {
         "generated_at": now_iso(),
         "cycle": {"id": cycle["id"], "number": cycle.get("number")},
-        "company": {"name": "Legenddary SparkPrep", "site": "https://sparkprep.legenddary.com", "promo": "Free KDP & IngramSpark book check is free before December 31, 2026."},
+        "company": {"name": "Legenddary SparkPrep", "site": "https://sparkprep.legenddary.com",
+                    "promo": "Free KDP & IngramSpark book check is free before December 31, 2026.",
+                    "insights": "Owner Site Insights links visitor trouble to server failure logs with internal server-generated request IDs and shows background job failures such as exports."},
         "metrics": await collect_metrics(db),
         "site_snapshot": await _latest_snapshot(db),
     }

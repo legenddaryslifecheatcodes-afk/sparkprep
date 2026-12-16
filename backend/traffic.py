@@ -13,6 +13,8 @@ import hashlib
 import os
 import re
 import time
+
+import jwt
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
@@ -33,6 +35,8 @@ BOT_NAMES = [("Googlebot", r"googlebot|google-inspectiontool|googleother|adsbot-
              ("OpenAI / ChatGPT", r"gptbot|chatgpt|oai-searchbot"), ("Perplexity", r"perplexity"),
              ("Claude", r"claude|anthropic"), ("Meta / Facebook", r"facebookexternalhit|meta-externalagent"),
              ("Ahrefs / Semrush", r"ahrefs|semrush"), ("Headless browser / script", r"headless|puppeteer|playwright|selenium|python-|curl/|wget/")]
+CRAWLER_NAMES = {"Googlebot", "Bing", "OpenAI / ChatGPT", "Perplexity", "Claude", "Meta / Facebook", "Ahrefs / Semrush"}
+SECOND_BRAIN_RE = re.compile(r"sparkprepsecondbrain|second[\s_-]?brain", re.I)
 
 SOURCE_RULES = [  # (label, kind, host pattern)
     ("Google", "Search", r"(^|\.)google\."), ("Bing", "Search", r"(^|\.)bing\.com"), ("DuckDuckGo", "Search", r"duckduckgo"),
@@ -62,7 +66,7 @@ def visitor_id(ip: str, ua: str, day: str) -> str:
 
 
 def is_bot(ua: str, webdriver: bool = False) -> bool:
-    return bool(webdriver) or not ua or bool(BOT_RE.search(ua))
+    return bool(webdriver) or not ua or bool(BOT_RE.search(ua)) or bool(SECOND_BRAIN_RE.search(ua))
 
 
 def bot_name(ua: str) -> str:
@@ -70,6 +74,50 @@ def bot_name(ua: str) -> str:
         if re.search(pat, ua or "", re.I):
             return name
     return "Other bot"
+
+
+def is_second_brain(ua: str, headers=None) -> bool:
+    if SECOND_BRAIN_RE.search(ua or ""):
+        return True
+    h = {str(k).lower(): v for k, v in (headers or {}).items()}
+    return bool(h.get("x-agent-key"))
+
+
+def owner_from_headers(headers, admin_email=None) -> bool:
+    """True only when a valid admin access token is present. Never stores the token."""
+    raw_admin = admin_email if admin_email is not None else os.environ.get("ADMIN_EMAIL")
+    admin = (raw_admin or "").strip().lower()
+    secret = os.environ.get("JWT_SECRET") or ""
+    if not admin or not secret:
+        return False
+    h = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
+    token = ""
+    auth = h.get("authorization", "")
+    if auth.lower().startswith("bearer "):
+        token = auth[7:].strip()
+    if not token:
+        for part in h.get("cookie", "").split(";"):
+            key, _, value = part.strip().partition("=")
+            if key == "access_token":
+                token = value
+                break
+    if not token:
+        return False
+    try:
+        payload = jwt.decode(token, secret, algorithms=["HS256"])
+        return str(payload.get("email") or "").lower() == admin and payload.get("type") == "access"
+    except Exception:  # noqa: BLE001 - bad or expired token is simply not the owner
+        return False
+
+
+def visitor_kind(ua: str, webdriver: bool = False, *, owner: bool = False, second_brain: bool = False) -> str:
+    if owner:
+        return "owner"
+    if second_brain or is_second_brain(ua):
+        return "second_brain"
+    if is_bot(ua, webdriver):
+        return "crawler" if bot_name(ua) in CRAWLER_NAMES else "bot"
+    return "real_user"
 
 
 def device(ua: str) -> str:
@@ -106,8 +154,12 @@ def _clean_path(p: str) -> str:
     return p if p.startswith("/") else "/" + p
 
 
-def build_router(*, db, require_admin, client_ip) -> APIRouter:
+def build_router(*, db, require_admin, client_ip, admin_email=None) -> APIRouter:
     router = APIRouter()
+
+    def current_admin() -> str:
+        value = admin_email() if callable(admin_email) else admin_email
+        return value if value is not None else (os.environ.get("ADMIN_EMAIL") or "")
 
     @router.post("/pv")
     async def page_view(request: Request):
@@ -130,22 +182,28 @@ def build_router(*, db, require_admin, client_ip) -> APIRouter:
             for k in list(_hits)[:2500]:
                 _hits.pop(k, None)
 
-        ua = request.headers.get("user-agent", "")[:300]
+        h = {str(k).lower(): v for k, v in request.headers.items()}
+        ua = h.get("user-agent", "")[:300]
+        wd = bool(body.get("wd"))
+        owner = owner_from_headers(h, current_admin())
+        second_brain = is_second_brain(ua, h)
+        kind = visitor_kind(ua, wd, owner=owner, second_brain=second_brain)
         now = datetime.now(timezone.utc)
         day = _today(now)
         event = re.sub(r"[^a-z0-9_-]", "", str(body.get("e") or "pageview").lower())[:40] or "pageview"
         ref = str(body.get("r") or "")[:300]
-        source, kind = classify_source(ref, str(body.get("us") or ""))
-        bot = is_bot(ua, bool(body.get("wd")))
+        source, source_kind = classify_source(ref, str(body.get("us") or ""))
+        bot = is_bot(ua, wd)
         host = (str(body.get("h") or "")[:80]).lower()
         path = _clean_path(str(body.get("p") or "/"))
         if host and host not in SITE_HOSTS and not host.endswith(".pages.dev"):
             path = host.split(".")[0] + ":" + path   # topic subdomain sites, e.g. sparkpreplandingfix:/
         doc = {
             "day": day, "at": now.isoformat(), "event": event, "path": path,
-            "host": host, "source": source, "source_kind": kind,
+            "host": host, "source": source, "source_kind": source_kind,
             "ref_host": (urlparse(ref).hostname or "")[:80], "campaign": str(body.get("uc") or "")[:60],
             "visitor": visitor_id(ip, ua, day), "bot": bot, "bot_name": bot_name(ua) if bot else "",
+            "visitor_kind": kind, "request_id": str(getattr(request.state, "sp_request_id", "") or ""),
             "device": device(ua), "country": (request.headers.get("cf-ipcountry") or "")[:2].upper(),
             "label": str(body.get("l") or "")[:80],
         }
@@ -168,9 +226,16 @@ def build_router(*, db, require_admin, client_ip) -> APIRouter:
 
 
 async def summarize(db, docs, day_list, now):
-    humans = [d for d in docs if not d.get("bot")]
-    bots = [d for d in docs if d.get("bot")]
+    def kind(d):
+        return d.get("visitor_kind") or ("bot" if d.get("bot") else "real_user")
+
+    humans = [d for d in docs if kind(d) == "real_user"]
+    bots = [d for d in docs if kind(d) in ("bot", "crawler")]
     views = [d for d in humans if d.get("event") == "pageview"]
+    by_kind = {}
+    for name in ("real_user", "owner", "second_brain", "crawler", "bot"):
+        rows = [d for d in docs if kind(d) == name and d.get("event") == "pageview"]
+        by_kind[name] = {"visitors": len({(d["day"], d["visitor"]) for d in rows}), "page_views": len(rows)}
     per_day = {d: {"day": d, "visitors": set(), "views": 0, "bots": 0} for d in day_list}
     for d in views:
         row = per_day.get(d["day"])
@@ -214,6 +279,7 @@ async def summarize(db, docs, day_list, now):
             "live_now": len({d["visitor"] for d in views if d["at"] >= five_min_ago}),
             "signups": signups, "free_audits_claimed": free_audits, "emails_collected": sum(emails.values()),
         },
+        "by_kind": by_kind,
         "by_day": series,
         "top_pages": Counter(d["path"] for d in views).most_common(25),
         "landing_pages": landing.most_common(15),
