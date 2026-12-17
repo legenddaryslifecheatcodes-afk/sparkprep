@@ -57,6 +57,16 @@ DASHBOARD_HTML = r"""<!doctype html>
   .seoactions { display:flex; gap:8px; flex-wrap:wrap; margin-top:4px; }
   .seoStatus { margin:4px 0 12px; font-size:13px; }
   .seoResult { margin-top:10px; font-size:13px; }
+  .verdict { font-weight:800; font-size:15px; padding:8px 12px; border-radius:8px; margin:6px 0 10px; }
+  .verdict.fail { background:#4c1d1d; color:#fecaca; border:1px solid #7f1d1d; }
+  .verdict.win { background:#123a24; color:#bbf7d0; border:1px solid #166534; }
+  .dept { border:1px solid var(--line); border-radius:8px; padding:10px 12px; margin:10px 0; background:#0f1629; }
+  .dept h4 { margin:0 0 6px; font-size:14px; color:var(--gold); }
+  .dept h5 { margin:10px 0 4px; font-size:12px; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }
+  .overseer { border:1px solid #3b4a73; border-radius:8px; padding:10px 12px; margin:10px 0; background:#101a33; }
+  .overseer h5 { margin:10px 0 4px; font-size:12px; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }
+  .outreach-item input[type=text], .outreach-item textarea { width:100%; background:#0f1629; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:8px; font:inherit; margin:4px 0 8px; }
+  .outreach-item textarea { resize:vertical; }
   @media (max-width:600px) {
     .seoactions button { min-height:40px; flex:1 1 auto; }
     .seoform input[type=text], .seoform input[type=password] { font-size:16px; }
@@ -127,8 +137,13 @@ DASHBOARD_HTML = r"""<!doctype html>
   </div>
 
   <section>
-    <h2>Reports <span class="tag">Acquisitions daily / weekly / monthly + Second Brain oversight and 2 daily reports</span></h2>
+    <h2>Reports <span class="tag">By department, then totals. Goal: sales. No sale = FAILED productivity.</span></h2>
     <div id="reports"></div>
+  </section>
+
+  <section id="outreachSection">
+    <h2>Sales outreach <span class="tag">Human review: edit the email, then click Send. Nothing sends automatically.</span></h2>
+    <div id="outreach"><div class="muted">Loading...</div></div>
   </section>
 
   <section id="publicSection">
@@ -172,6 +187,9 @@ function render(d) {
     card('Hot leads', ((leads.by_bucket || {}).hot || 0), 'gold'),
     card('In vault', d.vault_access ? (leads.vault || 0) : 'hidden', 'gold'),
     card('Paid revenue', money(rev.total_dollars), 'green'),
+    card('Won leads', ((leads.by_status || {}).won || 0), ((leads.by_status || {}).won ? 'green' : '')),
+    card('Sales emails sent', ((m.outreach || {}).sent || 0), ((m.outreach || {}).sent ? 'green' : '')),
+    card('Sales emails drafted', ((m.outreach || {}).drafted || 0), ''),
     card('Free checks', (m.free_checks || {}).total || 0, ''),
     card('Page views today', (m.traffic || {}).todays_pageviews || 0, ''),
     card('AI model', d.llm_configured ? (d.llm_provider === 'groq' ? 'Groq on' : (d.llm_provider === 'claude' ? 'Claude on' : 'AI on')) : 'rules only', d.llm_configured ? 'green' : ''),
@@ -190,7 +208,7 @@ function render(d) {
   document.getElementById('cycles').innerHTML = (d.latest_cycles || []).map(c =>
     '<div style="margin-bottom:8px">' + pill('#' + esc(c.number), c.status === 'done' ? 'ok' : (c.status === 'failed' ? 'fail' : '')) +
     ' ' + esc(c.trigger) + ' <span class="muted small">' + esc((c.started_at || '').replace('T', ' ').slice(0, 19)) + ' UTC</span>' +
-    (c.stats && c.stats.tasks ? '<div class="muted small">tasks ' + esc(c.stats.tasks_done) + '/' + esc(c.stats.tasks) + ', findings ' + esc(c.stats.findings || 0) + ', public content ' + esc(c.stats.public_content || 0) + ', strategies ' + esc(c.stats.strategies || 0) + ', handoffs ' + esc(c.stats.handoffs || 0) + ', AI calls ' + esc(c.stats.llm_calls || 0) + '</div>' : '') +
+    (c.stats && c.stats.tasks ? '<div class="muted small">tasks ' + esc(c.stats.tasks_done) + '/' + esc(c.stats.tasks) + ', findings ' + esc(c.stats.findings || 0) + ', public content ' + esc(c.stats.public_content || 0) + ', strategies ' + esc(c.stats.strategies || 0) + ', handoffs ' + esc(c.stats.handoffs || 0) + ', outreach drafts ' + esc(c.stats.outreach_drafted || 0) + ', sales $' + esc(Number(c.stats.sales_revenue || 0).toFixed(2)) + ', AI calls ' + esc(c.stats.llm_calls || 0) + '</div>' : '') +
     '</div>'
   ).join('') || '<div class="muted">No loop cycle has run yet.</div>';
 
@@ -200,8 +218,9 @@ function render(d) {
       (t.engine && t.engine !== 'rules' ? ' ' + pill(t.engine === 'groq' ? 'Groq' : (t.engine === 'claude' ? 'Claude' : t.engine)) : '') + '</td><td class="small">' + esc(t.summary || t.error || '') + '</td></tr>'
     ).join('') + '</table>';
 
-  document.getElementById('reports').innerHTML = (d.latest_reports || []).map(repHtml).join('') || '<div class="muted">No reports yet.</div>';
+  document.getElementById('reports').innerHTML = (d.latest_reports || []).map((r, i) => repHtml(r, i)).join('') || '<div class="muted">No reports yet.</div>';
   document.getElementById('publicContent').innerHTML = (d.latest_public_content || []).map(contentHtml).join('') || '<div class="muted">No public content yet. Promotions writes posts, video scripts, poster briefs, forum posts and engagement replies in each cycle.</div>';
+  loadOutreach();
 }
 
 function contentHtml(c) {
@@ -220,23 +239,141 @@ function contentHtml(c) {
 
 function card(k, v, cls) { return '<div class="card"><div class="k">' + esc(k) + '</div><div class="v ' + (cls || '') + '">' + esc(v) + '</div></div>'; }
 
-function repHtml(r) {
+function deptHtml(key, d) {
+  let h = '<div class="dept"><h4>' + esc(d.label || key) + ' <span class="muted small">(' + (d.agents || []).length + ' agent(s))</span></h4>';
+  h += '<h5>What each agent did</h5>' + ((d.agents || []).length ? '<ul>' + d.agents.map(a =>
+    '<li><b>' + esc(a.name || a.agent_id || '?') + '</b> ' + pill(a.status || '', a.status === 'done' ? 'ok' : 'fail') +
+    (a.engine && a.engine !== 'rules' ? ' ' + pill(a.engine === 'groq' ? 'Groq' : a.engine) : '') +
+    '<div class="small">' + esc(a.summary || '') + '</div>' +
+    (a.error ? '<div class="small" style="color:var(--red)">Error: ' + esc(a.error) + '</div>' : '') + '</li>').join('') + '</ul>' : '<div class="muted small">No agent task.</div>');
+  h += '<h5>Findings (' + (d.findings || []).length + ')</h5>' + ((d.findings || []).length ? '<ul>' + d.findings.map(f =>
+    '<li><b>' + esc(f.title || '') + '</b> <span class="muted small">(' + esc(f.agent_id || '') + (f.confidence != null ? ', confidence ' + esc(f.confidence) : '') + ')</span><div class="small">' + esc(f.detail || '') + '</div></li>').join('') + '</ul>' : '<div class="muted small">None.</div>');
+  h += '<h5>Recommendations (' + (d.recommendations || []).length + ')</h5>' + ((d.recommendations || []).length ? '<ul>' + d.recommendations.map(x =>
+    '<li>' + pill('P' + esc(x.priority || 3), 'ok') + ' <b>' + esc(x.title || '') + '</b> <span class="muted small">(' + esc(x.agent_id || '') + ')</span><div class="small">' + esc(x.detail || '') + '</div></li>').join('') + '</ul>' : '<div class="muted small">None.</div>');
+  h += '<h5>Strategies (' + (d.strategies || []).length + ')</h5>' + ((d.strategies || []).length ? d.strategies.map(x =>
+    '<div style="margin-bottom:8px"><b>' + esc(x.title || '') + '</b> <span class="muted small">(' + esc(x.agent_id || '') + ')</span><div class="small" style="white-space:pre-wrap">' + esc(x.body || '') + '</div></div>').join('') : '<div class="muted small">None.</div>');
+  h += '<h5>Handoffs (' + (d.handoffs || []).length + ')</h5>' + ((d.handoffs || []).length ? '<ul>' + d.handoffs.map(x =>
+    '<li><b>to ' + esc(x.to_team || '') + ':</b> ' + esc(x.summary || '') + '</li>').join('') + '</ul>' : '<div class="muted small">None.</div>');
+  if ((d.public_content || []).length) {
+    h += '<h5>Ready-to-publish public content (' + d.public_content.length + ')</h5><ul>' + d.public_content.map(x =>
+      '<li>' + pill(x.channel || '') + ' ' + pill(x.format || '') + ' ' + esc(x.title || '') + (x.when ? ' <span class="muted small">' + esc(x.when) + '</span>' : '') + '</li>').join('') + '</ul>';
+  }
+  return h + '</div>';
+}
+
+function totalsHtml(t, so) {
+  if (!t) return '';
+  const l = t.leads || {}, r = t.revenue || {}, o = t.outreach || {}, tasks = t.tasks || {};
+  const rows = [
+    ['Agent tasks', esc(tasks.done || 0) + ' done / ' + esc(tasks.failed || 0) + ' failed / ' + esc(tasks.total || 0) + ' total'],
+    ['Findings', esc(t.findings || 0)],
+    ['Recommendations', esc(t.recommendations || 0)],
+    ['Strategies', esc(t.strategies || 0)],
+    ['Handoffs', esc(t.handoffs || 0)],
+    ['Ready public content', esc(t.public_content || 0)],
+    ['Leads', esc(l.total || 0) + ' total: hot ' + esc(l.hot || 0) + ', warm ' + esc(l.warm || 0) + ', cold ' + esc(l.cold || 0) + ', nurture ' + esc(l.nurture || 0) + ', unclassified ' + esc(l.unclassified || 0) + '; vault ' + esc(l.vault || 0)],
+    ['Lead statuses', Object.keys(l.by_status || {}).map(k => esc(k) + ' ' + esc(l.by_status[k])).join(', ') || 'none'],
+    ['Paid revenue', money(r.total_dollars) + ' from ' + esc(r.paid_count || 0) + ' payment(s)'],
+    ['Sales emails', esc(o.drafted || 0) + ' drafted / ' + esc(o.sent || 0) + ' sent / ' + esc(o.failed || 0) + ' failed'],
+  ];
+  if (so) rows.push(['Sales outcome', esc(so.label || '') + ' - ' + esc(so.summary || '')]);
+  return '<h5>Totals (all departments)</h5><table>' + rows.map(x => '<tr><th>' + esc(x[0]) + '</th><td>' + x[1] + '</td></tr>').join('') + '</table>';
+}
+
+function repHtml(r, idx) {
   const b = r.body || {};
   const kind = r.kind === 'oversight' ? 'Second Brain' : r.kind === 'brain_daily' ? 'Second Brain daily' : r.kind;
-  let bodyHtml = '<div>' + esc(b.summary || '') + '</div>';
-  if (b.what_worked) bodyHtml += '<b>What worked</b>' + list(b.what_worked);
+  const so = b.sales_outcome || null;
+  let bodyHtml = '';
+  if (so) bodyHtml += '<div class="verdict ' + (so.sale_made ? 'win' : 'fail') + '">' + esc(so.label || '') + '</div>';
+  bodyHtml += '<div>' + esc(b.summary || '') + '</div>';
+  if (b.overseer) {
+    const ov = b.overseer;
+    bodyHtml += '<div class="overseer"><div><b>' + esc(ov.role || 'Read-only overseer') + '</b></div>' +
+      '<div class="small">' + esc(ov.observer_note || '') + '</div>';
+    if ((ov.errors_and_concerns || []).length) {
+      bodyHtml += '<h5>Viewpoint: errors, concerns and wrongdoing signals</h5><ul>' + ov.errors_and_concerns.map(x =>
+        '<li>' + pill(x.kind || 'concern', x.kind === 'error' || x.kind === 'failure' ? 'fail' : 'pending') + ' <b>' + esc(x.title || '') + '</b><div class="small">' + esc(x.detail || '') + '</div></li>').join('') + '</ul>';
+    }
+    if ((ov.recommended_recourse || []).length) {
+      bodyHtml += '<h5>Recommended recourse</h5><ul>' + ov.recommended_recourse.map(x => '<li>' + esc(x) + '</li>').join('') + '</ul>';
+    }
+    bodyHtml += '</div>';
+  }
+  if (b.departments) {
+    bodyHtml += '<h5>By department</h5>';
+    ['marketing', 'promotions', 'leads', 'sales', 'acquisitions'].forEach(k => {
+      if (b.departments[k]) bodyHtml += deptHtml(k, b.departments[k]);
+    });
+  }
+  if (b.totals) bodyHtml += totalsHtml(b.totals, so);
   if (b.what_failed) bodyHtml += '<b>What failed</b>' + list(b.what_failed);
+  if (b.what_worked) bodyHtml += '<b>What worked</b>' + list(b.what_worked);
   if (b.weaknesses) bodyHtml += '<b>Weaknesses</b>' + list(b.weaknesses);
   if (b.needs_attention) bodyHtml += '<b>Needs more attention</b>' + list(b.needs_attention);
   if (b.feedback_to_marketing) bodyHtml += '<b>Feedback to Marketing</b><div>' + esc(b.feedback_to_marketing) + '</div>';
-  if (b.department_status) {
+  if (!b.departments && b.department_status) {
     const ds = b.department_status || {};
     bodyHtml += '<b>Department status</b><ul>' + Object.keys(ds).map(k => '<li><b>' + esc(k) + ':</b> ' + esc(ds[k]) + '</li>').join('') + '</ul>';
   }
   if (b.risks) bodyHtml += '<b>Risks</b>' + list(b.risks);
   if (b.actions) bodyHtml += '<b>Actions</b>' + list(b.actions);
-  return '<details><summary>' + pill(kind) + ' ' + esc(r.title || '') + ' <span class="muted small">' + esc((r.created_at || '').replace('T', ' ').slice(0, 16)) + '</span></summary><div class="body">' + bodyHtml + '</div></details>';
+  return '<details' + (idx === 0 ? ' open' : '') + '><summary>' + pill(kind) + ' ' + esc(r.title || '') + ' <span class="muted small">' + esc((r.created_at || '').replace('T', ' ').slice(0, 16)) + '</span></summary><div class="body">' + bodyHtml + '</div></details>';
 }
+
+async function loadOutreach() {
+  const el = document.getElementById('outreach');
+  const r = await api('/outreach');
+  if (!r.ok) { el.innerHTML = '<div class="muted">No access to sales outreach.</div>'; return; }
+  const d = await r.json();
+  const items = d.outreach || [];
+  if (!items.length) { el.innerHTML = '<div class="muted">No sales outreach draft yet. Sales creates a draft after a lead moves into sales.</div>'; return; }
+  el.innerHTML = items.map(o => {
+    const sent = o.status === 'sent';
+    return '<details class="outreach-item"' + (o.status === 'draft' ? ' open' : '') + '><summary>' +
+      pill(o.status || 'draft', sent ? 'ok' : (o.status === 'failed' ? 'fail' : 'pending')) + ' ' +
+      '<b>' + esc(o.email || '') + '</b> <span class="muted small">' + esc(o.lead_name || o.name || '') +
+      (o.score != null ? ' &middot; score ' + esc(o.score) : '') + (o.bucket ? ' &middot; ' + pill(o.bucket, o.bucket) : '') +
+      (o.lead_status ? ' &middot; lead ' + pill(o.lead_status) : '') + '</span></summary><div class="body">' +
+      '<div class="muted small">Interest: ' + esc(o.interest || 'not recorded') + '</div>' +
+      '<label class="small"><b>Subject</b></label><input class="outreach-subject" type="text" value="' + esc(o.subject || '') + '"' + (sent ? ' disabled' : '') + '>' +
+      '<label class="small"><b>Email body (human review before send)</b></label><textarea class="outreach-body" rows="12"' + (sent ? ' disabled' : '') + '>' + esc(o.body || '') + '</textarea>' +
+      (o.error ? '<div class="msg">Last send error: ' + esc(o.error) + '</div>' : '') +
+      '<div class="seoactions">' +
+      (!sent ? '<button type="button" data-act="send" data-id="' + esc(o.id) + '">Send email</button>' : '') +
+      (o.lead_id && o.lead_status !== 'won' && o.lead_status !== 'lost' ? '<button type="button" class="alt" data-act="contacted" data-lead="' + esc(o.lead_id) + '">Log contacted</button>' : '') +
+      (o.lead_id && o.lead_status !== 'won' ? '<button type="button" class="alt" data-act="won" data-lead="' + esc(o.lead_id) + '">Mark won</button>' : '') +
+      (o.lead_id && o.lead_status !== 'lost' ? '<button type="button" class="alt" data-act="lost" data-lead="' + esc(o.lead_id) + '">Mark lost</button>' : '') +
+      '</div><div class="muted small">' + esc(o.sent_at ? 'Sent ' + o.sent_at : ('Draft created ' + (o.created_at || ''))) + '</div></div></details>';
+  }).join('');
+}
+
+document.getElementById('outreach').addEventListener('click', async (e) => {
+  const btn = e.target.closest('button[data-act]');
+  if (!btn) return;
+  const act = btn.dataset.act;
+  const item = btn.closest('.outreach-item');
+  try {
+    if (act === 'send') {
+      const subject = (item.querySelector('.outreach-subject').value || '').trim();
+      const body = (item.querySelector('.outreach-body').value || '').trim();
+      if (!subject || !body) { alert('Subject and body are required.'); return; }
+      const who = (item.querySelector('summary b') || {}).textContent || 'this lead';
+      if (!confirm('Send this email to ' + who + '?')) return;
+      btn.disabled = true;
+      const r = await api('/outreach/' + encodeURIComponent(btn.dataset.id) + '/send', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({subject: subject, body: body})});
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) { alert(d.detail || 'Email send failed.'); btn.disabled = false; return; }
+    } else {
+      const r = await api('/leads/' + encodeURIComponent(btn.dataset.lead) + '/status', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({status: act})});
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) { alert(d.detail || 'Could not update lead.'); return; }
+    }
+    await load();
+  } catch (err) {
+    alert('Request failed: ' + err);
+  }
+});
 
 async function loadVaultAndLeads(d) {
   if (d.vault_access) {
