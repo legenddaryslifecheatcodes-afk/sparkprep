@@ -57,6 +57,7 @@ async def _cycle_stats(db, cycle_id: str) -> dict:
         "findings": len([f for f in await store.all_docs(db, "sb_findings") if f.get("cycle_id") == cycle_id]),
         "recommendations": len([r for r in await store.all_docs(db, "sb_recommendations") if r.get("cycle_id") == cycle_id]),
         "strategies": len([s for s in await store.all_docs(db, "sb_strategies") if s.get("cycle_id") == cycle_id]),
+        "public_content": len([c for c in await store.all_docs(db, "sb_public_content") if c.get("cycle_id") == cycle_id]),
         "handoffs": len([h for h in await store.all_docs(db, "sb_handoffs") if h.get("cycle_id") == cycle_id]),
         "reports": [r.get("kind") for r in reports],
     }

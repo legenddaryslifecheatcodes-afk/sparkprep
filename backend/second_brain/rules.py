@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from .core import _strategy_from
+from .promo_content import promo_calendar, promo_public_content
 
 
 def _rule_output(agent, ctx: dict) -> dict:
@@ -63,7 +64,24 @@ def _rule_output(agent, ctx: dict) -> dict:
         recs.append({"title": "Keep the loop running", "detail": "Data is stable this cycle. Repeat what worked and watch for changes.", "priority": 2})
 
     out = {"findings": findings[:6], "recommendations": recs[:6], "notes": "Rules engine output (no AI model was used)."}
-    if agent.id in ("prm-mgr", "sls-mgr"):
+    if agent.id in ("prm-1", "prm-2", "prm-3"):
+        out["public_content"] = promo_public_content(agent.id)
+        out["notes"] = f"Ready-to-publish public content: {len(out['public_content'])} item(s)."
+    if agent.id == "prm-1":
+        out["calendar"] = promo_calendar()
+    if agent.id == "prm-mgr":
+        teammates = ctx.get("teammate_outputs") or []
+        channels = sorted({str(c.get("channel") or "") for t in teammates if isinstance(t, dict)
+                           for c in (t.get("public_content") or []) if isinstance(c, dict) and c.get("channel")})
+        total = sum(len(t.get("public_content") or []) for t in teammates if isinstance(t, dict))
+        body = _strategy_from(agent, recs)
+        if channels:
+            body += (f"\n\nPublic content package ready for Sales: {total} item(s) across {', '.join(channels)}. "
+                     "Publish the posts, video scripts, poster briefs, forum posts and engagement replies to grow reach and give Sales warm attention to work.")
+        out["strategy"] = {"title": "Public-facing promotion strategy", "body": body}
+        out["handoff"] = {"summary": (f"Promotions handed {total} ready-to-publish public item(s) across {', '.join(channels) or 'the main channels'} to Sales, plus the promotion strategy." if total else "Promotions handed the promotion strategy to Sales."), "items": []}
+        out["calendar"] = promo_calendar()
+    if agent.id == "sls-mgr":
         out["strategy"] = {"title": f"{agent.team.title()} strategy", "body": _strategy_from(agent, recs)}
     return out
 
