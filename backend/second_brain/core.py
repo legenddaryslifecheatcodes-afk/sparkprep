@@ -29,6 +29,29 @@ MANAGER_SCHEMA = (
     '"handoff":{"summary":"one short paragraph for the next team","items":[]},'
     '"notes":"one short sentence"}'
 )
+PROMO_SCHEMA = (
+    '{"findings":[{"title":"short title","detail":"what the data shows","metrics":{},"confidence":0.0}],'
+    '"recommendations":[{"title":"short title","detail":"concrete action","priority":3}],'
+    '"public_content":[{"channel":"facebook|instagram|tiktok|x|youtube|linkedin|forum|multi-channel",'
+    '"format":"post|video_script|poster|forum_post|engagement_reply","title":"short title",'
+    '"when":"day or time to publish","hook":"first line or headline","body":"full ready-to-publish text or script",'
+    '"cta":"call to action with the link","hashtags":["tag"],'
+    '"asset":"poster layout or video shot list","engagement":"how to reply and engage","status":"draft_ready"}],'
+    '"calendar":[{"day":"Day 1","channel":"...","deliverable":"...","goal":"..."}],'
+    '"notes":"one short sentence"}'
+)
+PROMO_MANAGER_SCHEMA = (
+    '{"findings":[...],"recommendations":[...],'
+    '"public_content":[{"channel":"facebook|instagram|tiktok|x|youtube|linkedin|forum|multi-channel",'
+    '"format":"post|video_script|poster|forum_post|engagement_reply","title":"short title",'
+    '"when":"day or time to publish","hook":"first line or headline","body":"full ready-to-publish text or script",'
+    '"cta":"call to action with the link","hashtags":["tag"],'
+    '"asset":"poster layout or video shot list","engagement":"how to reply and engage","status":"draft_ready"}],'
+    '"calendar":[{"day":"Day 1","channel":"...","deliverable":"...","goal":"..."}],'
+    '"strategy":{"title":"short title","body":"the full strategy, short clear lines"},'
+    '"handoff":{"summary":"one short paragraph for Sales with the public content package","items":[]},'
+    '"notes":"one short sentence"}'
+)
 LEAD_SCHEMA = (
     '{"leads":[{"id":"lead id from the batch","bucket":"hot|warm|cold|nurture",'
     '"score":0,"tags":["tag"],"reason":"why","next_action":"what to do next"}],"notes":"one short sentence"}'
@@ -239,7 +262,8 @@ async def _build_context(db, cycle: dict) -> dict:
         "company": {"name": "Legenddary SparkPrep", "site": "https://sparkprep.legenddary.com",
                     "promo": "Free KDP & IngramSpark book check is free before December 31, 2026.",
                     "insights": "Owner Site Insights links visitor trouble to server failure logs with internal server-generated request IDs and shows background job failures such as exports. Every real 5xx server error is saved to failure_log with its request ID. Users can reset a forgotten password by email (one-time 1-hour link via Resend); owner email settings are at /admin/email.",
-                    "model": "Free Groq model for Marketing and Promotions only; Sales, Acquisitions & Leads and the Second Brain use the rules engine or an opted-in private model."},
+                    "model": "Free Groq model for Marketing and Promotions only; Sales, Acquisitions & Leads and the Second Brain use the rules engine or an opted-in private model.",
+                    "promotion_channels": "Facebook, Instagram, TikTok, X, YouTube, LinkedIn, and author/publisher forums. Promotions must output ready-to-publish posts, video scripts with shot lists, poster copy and layout briefs, forum posts and engagement replies."},
         "metrics": await collect_metrics(db),
         "site_snapshot": await _latest_snapshot(db),
     }
@@ -248,6 +272,12 @@ async def _build_context(db, cycle: dict) -> dict:
 # ----------------------------------------------------------------------------- prompts
 
 def _system_prompt(agent) -> str:
+    extra = ""
+    if agent.team == "promotions":
+        extra = (
+            "- Put ready-to-publish public work in the public_content field when the task asks for it.\n"
+            "- Never include private lead names, emails or phone numbers in public content.\n"
+        )
     return (
         f"You are {agent.name}, the {agent.title} on the {agent.team.upper()} team of the Legenddary SparkPrep AI Second Brain.\n\n"
         f"Company: {COMPANY_BRIEF}\n\nYour mission: {agent.mission}\n\n"
@@ -256,6 +286,7 @@ def _system_prompt(agent) -> str:
         "- Use ONLY the data in the CONTEXT. Never invent numbers, customers or results. If data is missing, say so plainly.\n"
         "- Write short, clear English. Be specific and practical. No hype.\n"
         "- Hot leads are always worked first. The Lead Vault is private: never expose vault data outside the Leads department.\n"
+        + extra +
         "- Return ONLY one valid JSON object. No markdown, no text outside the JSON."
     )
 
@@ -277,11 +308,14 @@ async def _think(db, cycle_id: str, stage: str, agent, ctx: dict, task_text: str
         "started_at": now_iso(), "finished_at": None,
     })
     engine, out, err, model = "rules", None, None, None
+    is_public_content = '"public_content"' in schema_hint
+    max_tokens = 1800 if is_public_content else 900
     if llm.free_model_for(agent):
         try:
-            user = f"TASK: {task_text}\n\nCONTEXT (JSON):\n{_compact(ctx)}\n\nReturn ONLY one JSON object with this shape:\n{schema_hint}"
+            limit = 6500 if agent.team == "promotions" else 4500
+            user = f"TASK: {task_text}\n\nCONTEXT (JSON):\n{_compact(ctx, limit)}\n\nReturn ONLY one JSON object with this shape:\n{schema_hint}"
             route = await llm.complete_groq(agent_id=getattr(agent, "id", "agent"), system=_system_prompt(agent),
-                                            user=user, schema_hint=schema_hint)
+                                            user=user, schema_hint=schema_hint, max_tokens=max_tokens)
             if route.get("ok") and isinstance(route.get("out"), dict):
                 out = route["out"]
                 engine = route.get("engine") or "groq"
@@ -295,7 +329,7 @@ async def _think(db, cycle_id: str, stage: str, agent, ctx: dict, task_text: str
     elif llm.llm_configured() and not (llm.groq_configured() and not llm.claude_configured()):
         try:
             user = f"TASK: {task_text}\n\nCONTEXT (JSON):\n{_compact(ctx)}\n\nReturn ONLY one JSON object with this shape:\n{schema_hint}"
-            out = await llm.complete_json(_system_prompt(agent), user)
+            out = await llm.complete_json(_system_prompt(agent), user, max_tokens=max_tokens)
             if isinstance(out, dict):
                 engine = "claude"
                 model = llm.model_name()
@@ -370,11 +404,46 @@ async def _save_recs(db, cycle_id: str, agent, items) -> list[dict]:
     return saved
 
 
+async def _save_public_content(db, cycle_id: str, agent, items) -> list[dict]:
+    """Save ready-to-publish public content written by Promotions."""
+    saved = []
+    if not isinstance(items, list):
+        return saved
+    for it in items[:24]:
+        if not isinstance(it, dict):
+            continue
+        channel = str(it.get("channel") or "").strip().lower()[:40]
+        fmt = str(it.get("format") or "post").strip().lower()[:40]
+        body = str(it.get("body") or "").strip()[:6000]
+        title = str(it.get("title") or "").strip()[:200]
+        if not channel or not body:
+            continue
+        if not title:
+            title = f"{channel} {fmt}".strip()[:200]
+        raw_tags = it.get("hashtags") if isinstance(it.get("hashtags"), list) else []
+        hashtags = [str(t).strip()[:60] for t in raw_tags if str(t).strip()][:12]
+        doc = await store.insert(db, "sb_public_content", {
+            "cycle_id": cycle_id, "agent_id": agent.id, "team": agent.team,
+            "channel": channel, "format": fmt, "title": title,
+            "when": str(it.get("when") or "").strip()[:100],
+            "hook": str(it.get("hook") or "").strip()[:500],
+            "body": body,
+            "cta": str(it.get("cta") or "").strip()[:500],
+            "hashtags": hashtags,
+            "asset": str(it.get("asset") or "").strip()[:1000],
+            "engagement": str(it.get("engagement") or "").strip()[:1000],
+            "status": str(it.get("status") or "draft_ready").strip()[:40],
+        })
+        saved.append(doc)
+    return saved
+
+
 async def _finalize(db, res: dict, allow_strategy: bool = False, handoff_to: str | None = None) -> dict:
     agent, out = res["agent"], res["out"]
     cycle_id = res["cycle_id"]
     findings = await _save_findings(db, cycle_id, agent, out.get("findings"))
     recs = await _save_recs(db, cycle_id, agent, out.get("recommendations"))
+    content = await _save_public_content(db, cycle_id, agent, out.get("public_content"))
     strategy = None
     if allow_strategy:
         s = out.get("strategy") if isinstance(out.get("strategy"), dict) else {}
@@ -382,24 +451,43 @@ async def _finalize(db, res: dict, allow_strategy: bool = False, handoff_to: str
         body = str(s.get("body") or "").strip() or _strategy_from(agent, recs)
         strategy = await store.insert(db, "sb_strategies", {
             "cycle_id": cycle_id, "team": agent.team, "agent_id": agent.id, "title": title, "body": body[:6000],
+            "calendar": out.get("calendar") if isinstance(out.get("calendar"), list) else [],
         })
     handoff = None
     if handoff_to:
         h = out.get("handoff") if isinstance(out.get("handoff"), dict) else {}
+        # Sales gets the complete public-facing content package, not just internal notes.
+        cycle_content = sorted(
+            [c for c in await store.all_docs(db, "sb_public_content") if c.get("cycle_id") == cycle_id],
+            key=lambda c: c.get("created_at") or "",
+        )
+        content_payload = [
+            {"id": c.get("id"), "agent_id": c.get("agent_id"), "channel": c.get("channel"), "format": c.get("format"),
+             "title": c.get("title"), "when": c.get("when"), "hook": c.get("hook"), "body": c.get("body"),
+             "cta": c.get("cta"), "hashtags": c.get("hashtags") or [], "asset": c.get("asset"),
+             "engagement": c.get("engagement"), "status": c.get("status") or "draft_ready"}
+            for c in cycle_content[:40]
+        ]
         summary = str(h.get("summary") or "").strip() or (
-            f"{agent.name} handed {len(findings)} finding(s) and {len(recs)} recommendation(s) to {handoff_to}."
+            f"{agent.name} handed {len(findings)} finding(s), {len(recs)} recommendation(s)"
+            + (f" and {len(content_payload)} ready-to-publish public item(s)" if content_payload else "")
+            + f" to {handoff_to}."
         )
         payload = {
             "findings": [{"title": f["title"], "detail": f["detail"]} for f in findings[:8]],
             "recommendations": [{"title": r["title"], "detail": r["detail"], "priority": r["priority"]} for r in recs[:8]],
             "items": h.get("items") if isinstance(h.get("items"), list) else [],
             "strategy": strategy["body"] if strategy else "",
+            "calendar": out.get("calendar") if isinstance(out.get("calendar"), list) else [],
+            "public_content": content_payload,
         }
         handoff = await store.insert(db, "sb_handoffs", {
             "cycle_id": cycle_id, "from_team": agent.team, "to_team": handoff_to, "agent_id": agent.id,
             "summary": summary[:1500], "payload": payload,
         })
     bits = [f"{len(findings)} finding(s)", f"{len(recs)} recommendation(s)"]
+    if content:
+        bits.append(f"{len(content)} public content item(s)")
     if strategy:
         bits.append("strategy set")
     if handoff:
@@ -409,7 +497,7 @@ async def _finalize(db, res: dict, allow_strategy: bool = False, handoff_to: str
     if res.get("model"):
         fields["model"] = res["model"]
     await db.sb_tasks.update_one({"id": res["task_id"]}, {"$set": fields})
-    res.update({"findings": findings, "recs": recs, "strategy": strategy, "handoff": handoff})
+    res.update({"findings": findings, "recs": recs, "public_content": content, "strategy": strategy, "handoff": handoff})
     return res
 
 
@@ -466,9 +554,10 @@ def _team_digest(results: list[dict]) -> list[dict]:
         agent = r["agent"]
         digest.append({
             "agent": agent.name,
-            "findings": [{"title": f.get("title"), "detail": f.get("detail", "")[:500]} for f in r.get("findings", [])[:6]],
-            "recommendations": [{"title": x.get("title"), "detail": x.get("detail", "")[:400], "priority": x.get("priority")} for x in r.get("recs", [])[:6]],
+            "findings": [{"title": f.get("title"), "detail": f.get("detail", "")[:350]} for f in r.get("findings", [])[:4]],
+            "recommendations": [{"title": x.get("title"), "detail": x.get("detail", "")[:300], "priority": x.get("priority")} for x in r.get("recs", [])[:4]],
+            "public_content": [{"channel": c.get("channel"), "format": c.get("format"), "title": c.get("title"),
+                                "body": (c.get("body") or "")[:400], "when": c.get("when"), "cta": c.get("cta")}
+                               for c in r.get("public_content", [])[:8]],
         })
     return digest
-
-

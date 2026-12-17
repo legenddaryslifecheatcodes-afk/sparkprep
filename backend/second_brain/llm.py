@@ -149,7 +149,29 @@ def _validate_output(data: dict, schema_hint: str) -> dict:
         if not isinstance(report, dict) or not str(report.get("title") or "").strip() \
                 or not str(report.get("summary") or "").strip():
             raise ValueError("report needs a title and summary")
+    content = data.get("public_content")
+    if content is not None:
+        if not isinstance(content, list):
+            raise ValueError("public_content must be a list")
+        for item in content:
+            if not isinstance(item, dict) or not str(item.get("channel") or "").strip() \
+                    or not str(item.get("body") or "").strip():
+                raise ValueError("each public_content item needs a channel and body")
+    if '"public_content"' in hint and '"strategy"' not in hint and not content:
+        raise ValueError("public_content must include at least one ready-to-publish item")
     return data
+
+
+_SECOND_MODEL_AGENTS = {"mkt-2", "mkt-mgr", "prm-1", "prm-3"}
+
+
+def _groq_models_for(agent_id: str) -> list[str]:
+    """Spread free calls across the two free models to use both rate limits."""
+    models = _groq_models()
+    if len(models) < 2:
+        return models
+    shift = 1 if str(agent_id or "") in _SECOND_MODEL_AGENTS else 0
+    return models[shift:] + models[:shift]
 
 
 def _groq_models() -> list[str]:
@@ -214,8 +236,8 @@ async def complete_groq(*, agent_id: str, system: str, user: str, schema_hint: s
         return {"ok": False, "engine": "rules", "error": "Groq is not configured"}
     import httpx
 
-    text_limit = _int_env("SB_FREE_MAX_INPUT_CHARS", 12000)
-    out_limit = min(max_tokens, _int_env("SB_FREE_MAX_OUTPUT_TOKENS", 1100))
+    text_limit = _int_env("SB_FREE_MAX_INPUT_CHARS", 8000)
+    out_limit = min(max_tokens, _int_env("SB_FREE_MAX_OUTPUT_TOKENS", 1800))
     timeout = _float_env("SB_LLM_TIMEOUT", 60.0)
     retry_wait = _float_env("SB_RETRY_WAIT_SECONDS", 2.0)
     system_text = scrub_free_text(system)
@@ -224,7 +246,7 @@ async def complete_groq(*, agent_id: str, system: str, user: str, schema_hint: s
     headers = {"content-type": "application/json", "authorization": f"Bearer {key}"}
 
     async with httpx.AsyncClient(timeout=timeout) as client:
-        for model in _groq_models():
+        for model in _groq_models_for(agent_id):
             payload = {
                 "model": model,
                 "max_tokens": out_limit,
@@ -258,12 +280,14 @@ async def complete_groq(*, agent_id: str, system: str, user: str, schema_hint: s
                     err = f"Groq {model} HTTP {r.status_code}: {(r.text or '')[:200]}"
                     retryable = r.status_code in (408, 409, 425, 429) or r.status_code >= 500
                     if retryable and attempt == 1:
-                        wait = min(retry_wait, 6.0)
+                        wait = 15.0 if r.status_code == 429 else min(retry_wait, 6.0)
                         try:
-                            wait = min(max(float(r.headers.get("retry-after") or 0), retry_wait), 6.0)
+                            header = float(r.headers.get("retry-after") or 0)
+                            if header > 0:
+                                wait = max(header, retry_wait)
                         except (TypeError, ValueError):
                             pass
-                        await asyncio.sleep(wait)
+                        await asyncio.sleep(min(wait, 35.0))
                         continue
                     break
                 try:
