@@ -67,6 +67,12 @@ DASHBOARD_HTML = r"""<!doctype html>
   .overseer h5 { margin:10px 0 4px; font-size:12px; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }
   .outreach-item input[type=text], .outreach-item textarea { width:100%; background:#0f1629; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:8px; font:inherit; margin:4px 0 8px; }
   .outreach-item textarea { resize:vertical; }
+  .socialbox { border:1px solid var(--line); border-radius:8px; padding:10px 12px; background:#0f1629; margin:8px 0; }
+  .socialbox h4 { margin:0 0 6px; font-size:14px; color:var(--gold); }
+  .socialbox input[type=text], .socialbox input[type=password], .socialbox input[type=date], .socialbox input[type=number], .socialbox textarea { width:100%; background:#0f1629; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:8px; font:inherit; margin:4px 0 8px; }
+  .socialbox label { display:block; font-weight:600; font-size:12px; }
+  .socialbox .row { display:flex; gap:12px; flex-wrap:wrap; align-items:center; }
+  .socialbox .row > label { display:flex; gap:6px; align-items:center; font-weight:600; }
   @media (max-width:600px) {
     .seoactions button { min-height:40px; flex:1 1 auto; }
     .seoform input[type=text], .seoform input[type=password] { font-size:16px; }
@@ -151,6 +157,47 @@ DASHBOARD_HTML = r"""<!doctype html>
     <div id="publicContent"></div>
   </section>
 
+  <section id="socialSection">
+    <h2>LSF Social <span class="tag">Legenddary Spark Force has its own social media presence. Brand-safe or meeting-approved posts publish without per-post sign-off.</span></h2>
+    <div id="socialSummary" class="muted">Loading...</div>
+    <div id="socialMsg" class="msg"></div>
+    <details class="socialbox"><summary>Social connection and auto-post settings (owner)</summary>
+      <div class="body">
+        <div class="row">
+          <label><input type="checkbox" id="socialEnabled"> LSF social posting on</label>
+          <label><input type="checkbox" id="socialAuto"> Auto-post brand-safe and meeting-approved content</label>
+        </div>
+        <label for="socialWebhook">Publishing webhook URL</label>
+        <input id="socialWebhook" type="text" placeholder="https://... (your social publishing tool webhook)">
+        <div class="hint muted small">Connect the LSF social accounts once with your social publishing tool webhook. After that, LSF posts without per-post sign-off. The bearer token is never shown again.</div>
+        <label for="socialToken">Webhook bearer token (optional; leave blank to keep the saved token)</label>
+        <input id="socialToken" type="password" autocomplete="new-password" placeholder="Bearer token">
+        <div class="row">
+          <label>Max posts per cycle <input id="socialMaxCycle" type="number" min="1" max="10" style="width:80px"></label>
+          <label>Max posts per day <input id="socialMaxDay" type="number" min="1" max="50" style="width:80px"></label>
+        </div>
+        <div class="seoactions"><button type="button" id="socialSaveBtn">Save social settings</button><button type="button" class="alt" id="socialPublishBtn">Publish ready posts now</button></div>
+      </div>
+    </details>
+    <details class="socialbox"><summary>Meeting approvals (already approved in a meeting)</summary>
+      <div class="body">
+        <label for="socialApTitle">Meeting or campaign name</label>
+        <input id="socialApTitle" type="text" placeholder="December free book check campaign">
+        <div class="row">
+          <div style="flex:1;min-width:160px"><label for="socialApDate">Meeting date</label><input id="socialApDate" type="date"></div>
+          <div style="flex:1;min-width:160px"><label for="socialApChannels">Channels (comma separated; blank = auto-post channels)</label><input id="socialApChannels" type="text" placeholder="facebook, x, linkedin"></div>
+        </div>
+        <label for="socialApTopics">Approved topics or keywords (comma separated)</label>
+        <input id="socialApTopics" type="text" placeholder="free book check, KDP rejection, IngramSpark">
+        <label for="socialApText">Exact text approved in the meeting (optional)</label>
+        <textarea id="socialApText" rows="3"></textarea>
+        <div class="seoactions"><button type="button" id="socialApAddBtn">Record meeting approval</button></div>
+        <div id="socialApprovals"></div>
+      </div>
+    </details>
+    <div id="socialPosts"></div>
+  </section>
+
   <section id="vaultSection" style="display:none">
     <h2>Lead Vault <span class="tag">Restricted: Leads team, Acquisitions Manager, Second Brain, upper management</span></h2>
     <div id="vault"></div>
@@ -221,6 +268,7 @@ function render(d) {
   document.getElementById('reports').innerHTML = (d.latest_reports || []).map((r, i) => repHtml(r, i)).join('') || '<div class="muted">No reports yet.</div>';
   document.getElementById('publicContent').innerHTML = (d.latest_public_content || []).map(contentHtml).join('') || '<div class="muted">No public content yet. Promotions writes posts, video scripts, poster briefs, forum posts and engagement replies in each cycle.</div>';
   loadOutreach();
+  loadSocial();
 }
 
 function contentHtml(c) {
@@ -263,7 +311,7 @@ function deptHtml(key, d) {
 
 function totalsHtml(t, so) {
   if (!t) return '';
-  const l = t.leads || {}, r = t.revenue || {}, o = t.outreach || {}, tasks = t.tasks || {};
+  const l = t.leads || {}, r = t.revenue || {}, o = t.outreach || {}, tasks = t.tasks || {}, sc = t.social || {};
   const rows = [
     ['Agent tasks', esc(tasks.done || 0) + ' done / ' + esc(tasks.failed || 0) + ' failed / ' + esc(tasks.total || 0) + ' total'],
     ['Findings', esc(t.findings || 0)],
@@ -275,6 +323,7 @@ function totalsHtml(t, so) {
     ['Lead statuses', Object.keys(l.by_status || {}).map(k => esc(k) + ' ' + esc(l.by_status[k])).join(', ') || 'none'],
     ['Paid revenue', money(r.total_dollars) + ' from ' + esc(r.paid_count || 0) + ' payment(s)'],
     ['Sales emails', esc(o.drafted || 0) + ' drafted / ' + esc(o.sent || 0) + ' sent / ' + esc(o.failed || 0) + ' failed'],
+    ['LSF social posts', esc(sc.published || 0) + ' published / ' + esc(sc.needs_approval || 0) + ' need approval / ' + esc(sc.failed || 0) + ' failed' + (sc.configured ? '' : ' / publisher not connected')],
   ];
   if (so) rows.push(['Sales outcome', esc(so.label || '') + ' - ' + esc(so.summary || '')]);
   return '<h5>Totals (all departments)</h5><table>' + rows.map(x => '<tr><th>' + esc(x[0]) + '</th><td>' + x[1] + '</td></tr>').join('') + '</table>';
@@ -393,6 +442,119 @@ async function loadVaultAndLeads(d) {
       l.leads.slice(0, 60).map(x => '<tr><td><b>' + esc(x.email) + '</b></td><td>' + esc(x.score) + '</td><td>' + pill(x.bucket, x.bucket) + '</td><td>' + pill(x.status || '') + '</td><td>' + (x.tags || []).map(t => pill(t)).join('') + '</td><td class="small">' + esc(x.source || '') + '</td><td class="small">' + esc(x.next_action || '') + '</td></tr>').join('') + '</table>') : '<div class="muted">No leads yet.</div>';
   }
 }
+
+let socialState = null;
+
+function socialStatusPill(status) {
+  const map = {published:'ok', failed:'fail', needs_approval:'pending', ready:'pending', not_connected:'pending', held:'pending', queued:'pending'};
+  return pill(String(status || '').replace(/_/g, ' '), map[status] || '');
+}
+
+function renderSocial(d) {
+  socialState = d;
+  const s = d.settings || {}, c = d.counts || {};
+  document.getElementById('socialSummary').innerHTML =
+    pill(s.configured ? 'Publisher connected' : 'Publisher not connected', s.configured ? 'ok' : 'pending') + ' ' +
+    pill(s.auto_post ? 'Auto-post on' : 'Auto-post off', s.auto_post ? 'ok' : 'pending') + ' ' +
+    pill(s.enabled ? 'LSF social on' : 'LSF social paused', s.enabled ? 'ok' : 'pending') + ' ' +
+    '<span class="muted small">' + esc(d.active_approvals || 0) + ' active meeting approval(s) &middot; ' +
+    esc(c.published || 0) + ' published, ' + esc(c.needs_approval || 0) + ' need approval, ' +
+    esc(c.ready || 0) + ' ready, ' + esc(c.not_connected || 0) + ' not connected, ' + esc(c.failed || 0) + ' failed</span>' +
+    (!s.configured ? '<div class="small" style="color:var(--gold)">Not connected: add your social publishing webhook once below. Until then, LSF approves posts but does not send them.</div>' : '');
+  document.getElementById('socialEnabled').checked = !!s.enabled;
+  document.getElementById('socialAuto').checked = !!s.auto_post;
+  document.getElementById('socialWebhook').value = s.webhook_url || '';
+  document.getElementById('socialMaxCycle').value = s.max_per_cycle || 3;
+  document.getElementById('socialMaxDay').value = s.max_per_day || 6;
+  document.getElementById('socialApprovals').innerHTML = ((d.approvals || []).length ? '<table><tr><th>Meeting / campaign</th><th>Date</th><th>Channels</th><th>Topics</th><th>Status</th><th></th></tr>' +
+    d.approvals.map(a => '<tr><td><b>' + esc(a.title || '') + '</b>' + (a.approved_text ? '<div class="muted small">Exact text approved</div>' : '') + '</td><td>' + esc(a.meeting_date || '') + '</td><td>' + (a.channels || []).map(x => pill(x)).join('') + '</td><td class="small">' + esc((a.topics || []).join(', ') || 'exact text') + '</td><td>' + pill(a.active === false ? 'revoked' : 'active', a.active === false ? 'fail' : 'ok') + '</td><td>' + (a.active === false ? '' : '<button type="button" class="alt" data-social-act="revoke" data-id="' + esc(a.id) + '">Revoke</button>') + '</td></tr>').join('') + '</table>' : '<div class="muted small">No meeting approvals recorded yet.</div>');
+  const posts = d.posts || [];
+  document.getElementById('socialPosts').innerHTML = posts.length ? posts.map(p =>
+    '<details class="socialbox"' + (p.status === 'needs_approval' || p.status === 'failed' ? ' open' : '') + '><summary>' +
+    socialStatusPill(p.status) + ' ' + pill(p.channel || '') + ' <b>' + esc(p.title || '') + '</b> ' +
+    '<span class="muted small">' + esc((p.created_at || '').replace('T', ' ').slice(0, 16)) + '</span></summary>' +
+    '<div class="small muted">' + esc(p.approval_reason || '') + '</div>' +
+    (p.detail ? '<div class="small">' + esc(p.detail) + '</div>' : '') +
+    (p.error ? '<div class="msg">Last error: ' + esc(p.error) + '</div>' : '') +
+    '<div style="white-space:pre-wrap;margin:8px 0">' + esc((p.body || '').slice(0, 1200)) + '</div>' +
+    (p.permalink ? '<div><a href="' + esc(p.permalink) + '" target="_blank" rel="noopener">Open published post</a></div>' : '') +
+    (p.status === 'needs_approval' ? '<div class="seoactions"><button type="button" data-social-act="approve" data-id="' + esc(p.id) + '">Approve and post</button></div>' : '') +
+    '<div class="muted small">' + esc(p.approved_by || 'not approved') + (p.published_at ? ' &middot; published ' + esc(p.published_at) : '') + '</div>' +
+    '</details>').join('') : '<div class="muted small">No LSF social posts yet. Promotions writes posts each cycle; ready posts appear here.</div>';
+}
+
+async function postSocial(path, body) {
+  const r = await api('/social' + path, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body || {})});
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) { document.getElementById('socialMsg').textContent = d.detail || ('Social request failed (' + r.status + ')'); return null; }
+  document.getElementById('socialMsg').textContent = 'Saved.';
+  renderSocial(d);
+  return d;
+}
+
+async function loadSocial() {
+  const r = await api('/social');
+  if (!r.ok) { document.getElementById('socialSummary').innerHTML = '<span class="muted">No access to LSF social.</span>'; return; }
+  const d = await r.json();
+  renderSocial(d);
+}
+
+document.getElementById('socialSaveBtn').addEventListener('click', async () => {
+  const body = {
+    enabled: document.getElementById('socialEnabled').checked,
+    auto_post: document.getElementById('socialAuto').checked,
+    webhook_url: (document.getElementById('socialWebhook').value || '').trim(),
+    max_per_cycle: Number(document.getElementById('socialMaxCycle').value || 3),
+    max_per_day: Number(document.getElementById('socialMaxDay').value || 6)
+  };
+  const token = (document.getElementById('socialToken').value || '').trim();
+  if (token) body.webhook_token = token;
+  const d = await postSocial('/settings', body);
+  if (d) { document.getElementById('socialToken').value = ''; document.getElementById('socialMsg').textContent = 'Social settings saved.'; }
+});
+
+document.getElementById('socialPublishBtn').addEventListener('click', async () => {
+  document.getElementById('socialMsg').textContent = 'Publishing ready posts...';
+  const d = await postSocial('/publish', {});
+  if (d) document.getElementById('socialMsg').textContent = 'Publish check finished: ' + (d.delivered || 0) + ' delivered, ' + (d.failed || 0) + ' failed.';
+});
+
+document.getElementById('socialApAddBtn').addEventListener('click', async () => {
+  const body = {
+    title: (document.getElementById('socialApTitle').value || '').trim(),
+    meeting_date: (document.getElementById('socialApDate').value || '').trim(),
+    channels: (document.getElementById('socialApChannels').value || '').trim(),
+    topics: (document.getElementById('socialApTopics').value || '').trim(),
+    approved_text: (document.getElementById('socialApText').value || '').trim()
+  };
+  if (!body.title) { document.getElementById('socialMsg').textContent = 'Type a meeting or campaign name first.'; return; }
+  const d = await postSocial('/approvals', body);
+  if (d) {
+    document.getElementById('socialApTitle').value = '';
+    document.getElementById('socialApTopics').value = '';
+    document.getElementById('socialApText').value = '';
+    document.getElementById('socialMsg').textContent = 'Meeting approval recorded.';
+  }
+});
+
+document.getElementById('socialPosts').addEventListener('click', async (e) => {
+  const btn = e.target.closest('button[data-social-act]');
+  if (!btn) return;
+  if (btn.dataset.socialAct === 'approve') {
+    if (!confirm('Approve this post and send it through the LSF social publisher?')) return;
+    btn.disabled = true;
+    const d = await postSocial('/posts/' + encodeURIComponent(btn.dataset.id) + '/approve', {});
+    if (d) document.getElementById('socialMsg').textContent = 'Post approved: ' + ((d.post || {}).status || 'updated') + '.';
+  }
+});
+
+document.getElementById('socialApprovals').addEventListener('click', async (e) => {
+  const btn = e.target.closest('button[data-social-act="revoke"]');
+  if (!btn) return;
+  if (!confirm('Revoke this meeting approval?')) return;
+  const d = await postSocial('/approvals/' + encodeURIComponent(btn.dataset.id) + '/revoke', {});
+  if (d) document.getElementById('socialMsg').textContent = 'Meeting approval revoked.';
+});
 
 let seoGscJson = '';
 
