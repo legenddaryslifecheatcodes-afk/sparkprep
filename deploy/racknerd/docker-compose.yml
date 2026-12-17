@@ -11,8 +11,6 @@ services:
     environment:
       PORT: "8000"
       DATA_DIR: /var/data
-      OWNER_RESET_TOKEN_SHA256: "73b12b6f5807ea7a321ee1918512bba301c1b9bf06e62e30641b61097a446bad"
-      OWNER_RESET_EXPIRES: "2026-12-17T03:34:28Z"
     volumes:
       - /opt/sparkprep/data:/var/data
     expose:
