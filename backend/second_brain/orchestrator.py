@@ -53,7 +53,7 @@ async def _cycle_stats(db, cycle_id: str) -> dict:
         "tasks": len(tasks),
         "tasks_done": sum(1 for t in tasks if t.get("status") == "done"),
         "tasks_failed": sum(1 for t in tasks if t.get("status") != "done"),
-        "llm_calls": sum(1 for t in tasks if t.get("engine") == "claude"),
+        "llm_calls": sum(1 for t in tasks if t.get("engine") not in (None, "", "rules")),
         "findings": len([f for f in await store.all_docs(db, "sb_findings") if f.get("cycle_id") == cycle_id]),
         "recommendations": len([r for r in await store.all_docs(db, "sb_recommendations") if r.get("cycle_id") == cycle_id]),
         "strategies": len([s for s in await store.all_docs(db, "sb_strategies") if s.get("cycle_id") == cycle_id]),
