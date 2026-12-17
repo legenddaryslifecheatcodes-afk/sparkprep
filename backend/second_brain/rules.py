@@ -10,6 +10,7 @@ def _rule_output(agent, ctx: dict) -> dict:
     leads = m.get("leads") or {}
     buckets = leads.get("by_bucket") or {}
     rev = m.get("revenue") or {}
+    by_status = leads.get("by_status") or {}
     inbound = ctx.get("inbound") or []
     findings: list[dict] = [
         {
@@ -53,7 +54,7 @@ def _rule_output(agent, ctx: dict) -> dict:
 
     recs: list[dict] = []
     if buckets.get("hot", 0) > 0:
-        recs.append({"title": "Work the hot leads first", "detail": f"{buckets['hot']} hot lead(s) are in the vault. Sales Manager contacts them today with a personal note.", "priority": 5})
+        recs.append({"title": "Work the hot leads first", "detail": f"{buckets['hot']} hot lead(s) are in the vault. Sales Manager reviews the drafted email and the owner sends it today.", "priority": 5})
     if leads.get("unclassified", 0) > 0:
         recs.append({"title": "Classify every new lead", "detail": f"{leads['unclassified']} lead(s) are unclassified. The Leads sub-division must score and tag them in the same cycle.", "priority": 4})
     if rev.get("paid_count", 0) == 0:
@@ -92,20 +93,26 @@ def _rule_report(ctx: dict, outputs: dict) -> dict:
     buckets = leads.get("by_bucket") or {}
     rev = m.get("revenue") or {}
     worked, failed, weak, attn = [], [], [], []
-    if buckets.get("hot", 0):
-        worked.append(f"{buckets['hot']} hot lead(s) classified and placed in the Lead Vault.")
+    won = int((leads.get("by_status") or {}).get("won") or 0)
+    paid = int(rev.get("paid_count") or 0)
     if rev.get("total_dollars", 0) > 0:
-        worked.append(f"Paid revenue recorded: ${rev['total_dollars']} from {rev.get('paid_count', 0)} payment(s).")
+        worked.append(f"Paid revenue recorded: ${rev['total_dollars']} from {paid} payment(s).")
+    if won:
+        worked.append(f"{won} lead(s) marked won.")
+    if paid == 0 and won == 0:
+        worked.append("No sales win yet. The team produced internal work, but no sale is recorded.")
+    if buckets.get("hot", 0):
+        worked.append(f"Lead activity only: {buckets['hot']} hot lead(s) classified and placed in the Lead Vault.")
     if (m.get("free_checks") or {}).get("total", 0) > 0:
-        worked.append(f"{m['free_checks']['total']} free book check(s) claimed.")
-    if not worked:
-        worked.append("No measurable win recorded yet in the database.")
-    if rev.get("paid_count", 0) == 0:
-        failed.append("No paid sale recorded yet.")
+        worked.append(f"Lead activity only: {m['free_checks']['total']} free book check(s) claimed (not a sale).")
+    if paid == 0 and won == 0:
+        failed.append("NO SALES: 0 won leads and 0 paid payments. The team failed to gain productivity.")
+    elif paid == 0:
+        failed.append("No paid payment is recorded, only a won lead marker.")
     if (m.get("traffic") or {}).get("todays_pageviews", 0) == 0:
         failed.append("No real page views recorded today.")
-    if not failed:
-        failed.append("No clear failure in the data this cycle.")
+    if (leads.get("by_status") or {}).get("in_sales", 0) and not (m.get("outreach") or {}).get("sent", 0):
+        failed.append(f"NO HUMAN CONTACT: {leads['by_status']['in_sales']} lead(s) are waiting in sales and 0 sales emails were sent.")
     if leads.get("unclassified", 0):
         weak.append(f"{leads['unclassified']} lead(s) are still unclassified.")
     if buckets.get("nurture", 0):
