@@ -288,3 +288,114 @@ def attach_report_data(report: dict, data: dict) -> dict:
     out["verdict"] = so["label"]
     out["verdict_failed"] = not so["sale_made"]
     return out
+
+
+def build_overseer_view(data: dict) -> dict:
+    """Read-only observer view: evidence, errors/concerns and recommended recourse."""
+    so = data["sales_outcome"]
+    totals = data["totals"]
+    departments = data["departments"]
+    lead_totals = totals.get("leads") or {}
+    outreach = totals.get("outreach") or {}
+    agent_errors: list[str] = []
+    for team in TEAM_ORDER:
+        for a in departments[team]["agents"]:
+            if a.get("error"):
+                agent_errors.append(f"{team}/{a.get('agent_id') or '?'}: {str(a.get('error'))[:180]}")
+    errors: list[dict] = []
+    if agent_errors:
+        errors.append({
+            "kind": "error",
+            "title": f"{len(agent_errors)} agent task error(s)",
+            "detail": "; ".join(agent_errors[:6]) + (" ..." if len(agent_errors) > 6 else ""),
+        })
+    if so.get("outreach_failed"):
+        errors.append({
+            "kind": "error",
+            "title": f"{so['outreach_failed']} sales email send failure(s)",
+            "detail": "Open Sales outreach to see the send error and retry.",
+        })
+
+    concerns: list[dict] = []
+    if not so.get("sale_made"):
+        concerns.append({"kind": "failure", "title": "Sales goal failed", "detail": so.get("summary") or "No sale recorded."})
+    if so.get("in_sales_leads") and not so.get("outreach_sent"):
+        concerns.append({
+            "kind": "concern",
+            "title": "Leads wait with no human contact",
+            "detail": f"{so['in_sales_leads']} lead(s) are in sales, but 0 sales emails are recorded as sent.",
+        })
+    marks = int(so.get("contacted_leads") or 0) + int(so.get("won_leads") or 0)
+    sent = int(so.get("outreach_sent") or 0)
+    if marks > sent:
+        concerns.append({
+            "kind": "concern",
+            "title": "Contact or won marks exceed sent emails",
+            "detail": f"{marks} lead(s) are marked contacted or won, but only {sent} sales email(s) are recorded as sent. Confirm how each lead was contacted.",
+        })
+    if int(so.get("won_leads") or 0) and not int(so.get("paid_payments") or 0):
+        concerns.append({
+            "kind": "concern",
+            "title": "Won lead has no paid payment record",
+            "detail": f"{so['won_leads']} lead(s) are marked won, but the database has 0 paid payments. Reconcile the outcome before counting revenue.",
+        })
+    if int(lead_totals.get("unclassified") or 0):
+        concerns.append({
+            "kind": "concern",
+            "title": "Unclassified leads",
+            "detail": f"{lead_totals['unclassified']} lead(s) are still unclassified.",
+        })
+    for team in TEAM_ORDER:
+        d = departments[team]
+        if not d["agents"]:
+            concerns.append({"kind": "concern", "title": f"{d['label']} produced no agent task", "detail": "No agent task was recorded for this department."})
+        if not d["findings"] and not d["strategies"]:
+            concerns.append({"kind": "concern", "title": f"{d['label']} produced no findings or strategy", "detail": "The department gave no evidence-based output in this cycle."})
+    if not departments["sales"]["strategies"]:
+        concerns.append({"kind": "concern", "title": "Sales has no strategy", "detail": "Sales must record a strategy before it can work the queue."})
+    if int(totals.get("public_content") or 0) and not sent and not so.get("sale_made"):
+        concerns.append({
+            "kind": "concern",
+            "title": "Content is ready but not published",
+            "detail": f"{totals['public_content']} public item(s) are ready on the dashboard. The database has no record that they were posted on social channels.",
+        })
+
+    recourse: list[str] = []
+    if so.get("in_sales_leads") and not sent:
+        recourse.append(f"Owner: open Sales outreach, review the {outreach.get('drafted', 0)} drafted email(s), edit if needed, and click Send. Then record contacted, won or lost.")
+    elif so.get("in_sales_leads") and not so.get("sale_made"):
+        recourse.append("Sales: follow up with contacted leads and ask for the sale. Owner: record the real outcome and payment.")
+    if marks > sent:
+        recourse.append("Owner/Sales: confirm every contacted or won lead and record the email or contact method. Correct any status that has no evidence.")
+    if int(so.get("won_leads") or 0) and not int(so.get("paid_payments") or 0):
+        recourse.append("Acquisitions: reconcile won leads with payment records before reporting revenue.")
+    if int(lead_totals.get("unclassified") or 0):
+        recourse.append(f"Leads: classify the {lead_totals['unclassified']} unclassified lead(s) and place hot leads in the Lead Vault.")
+    if int(totals.get("public_content") or 0):
+        recourse.append(f"Promotions/Owner: publish the {totals['public_content']} ready public item(s) on the channels. Dashboard drafts do not reach buyers until someone posts them.")
+    if agent_errors:
+        recourse.append("Operations: review the agent task errors listed above and fix the root cause. Do not hide fallback errors.")
+    if so.get("outreach_failed"):
+        recourse.append("Owner/Sales: retry failed sales emails from Sales outreach and check the mail sender settings.")
+    if not so.get("sale_made"):
+        recourse.append("Owner and Sales: the team failed productivity until a sale is recorded. Focus on the hottest leads and one clear offer.")
+    if not recourse:
+        recourse.append("No recourse needed right now. Keep watching sales and agent errors.")
+
+    return {
+        "role": "Second Brain is a read-only overseer. It observes all departments, analyzes evidence, reports errors and concerns, and recommends recourse.",
+        "can_change_data": False,
+        "changed_anything": False,
+        "observer_note": "No numbers, leads, statuses, sales, payments, prices, content or department records were changed by the overseer.",
+        "observed_at": store.now_iso(),
+        "observed_cycle": so.get("verdict"),
+        "errors_and_concerns": errors + concerns,
+        "recommended_recourse": recourse,
+        "viewpoint": so.get("summary") or "",
+    }
+
+
+def attach_overseer_view(report: dict, data: dict) -> dict:
+    out = dict(report or {})
+    out["overseer"] = build_overseer_view(data)
+    return out
