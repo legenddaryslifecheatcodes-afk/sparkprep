@@ -11,13 +11,14 @@ from __future__ import annotations
 import asyncio
 import secrets
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
 from . import llm, orchestrator, store
 from .dashboard import DASHBOARD_HTML
 from .leads import can_update_lead_status, can_view_leads, can_view_vault
 from .org import CRM_STAGES, TEAMS, TEAM_SIZE
+from .reporting import attach_overseer_view
 
 _BG_TASKS: set = set()
 
@@ -36,7 +37,12 @@ def build_router(db, get_current_user, is_admin_user) -> APIRouter:
         if key:
             for a in await store.all_docs(db, "sb_agents"):
                 if secrets.compare_digest(str(a.get("api_key") or ""), key):
-                    return {"kind": "agent", "id": a["id"], "team": a["team"], "level": a["level"], "name": a.get("name")}
+                    c = {"kind": "agent", "id": a["id"], "team": a["team"], "level": a["level"], "name": a.get("name")}
+                    # The Second Brain overseer is read-only: it observes and reports, never changes data.
+                    if a.get("id") == "brain" and request.method.upper() not in ("GET", "HEAD", "OPTIONS"):
+                        await store.audit(db, c, "brain_write_blocked", request.url.path, False, "Second Brain is a read-only observer")
+                        raise HTTPException(403, "Second Brain is a read-only observer. It cannot change numbers or records.")
+                    return c
             raise HTTPException(401, "Invalid agent key")
         try:
             user = await get_current_user(request)
@@ -260,6 +266,71 @@ def build_router(db, get_current_user, is_admin_user) -> APIRouter:
         })
         return {"ok": True, "id": lead_id, "status": new_status}
 
+    # ---------------- human-reviewed sales outreach ----------------
+
+    @router.get("/outreach")
+    async def list_outreach(limit: int = 100, c: dict = Depends(actor)):
+        if not (_privileged(c) or c.get("team") == "sales"):
+            await store.audit(db, c, "read_outreach", "outreach", False, "department isolation")
+            raise HTTPException(403, "Sales outreach is for Sales, Acquisitions and upper management.")
+        rows = sorted(await store.all_docs(db, "sb_outreach"), key=lambda x: x.get("created_at") or "", reverse=True)
+        leads = {l.get("id"): l for l in await store.all_docs(db, "sb_leads")}
+        out = []
+        for o in rows[:max(1, min(300, limit))]:
+            lead = leads.get(o.get("lead_id")) or {}
+            out.append({
+                **o,
+                "lead_status": lead.get("status") or "",
+                "score": lead.get("score"),
+                "bucket": lead.get("bucket") or "",
+                "interest": lead.get("interest") or "",
+                "company": lead.get("company") or "",
+                "lead_name": lead.get("name") or o.get("name") or "",
+            })
+        return {"ok": True, "outreach": out}
+
+    @router.post("/outreach/{outreach_id}/send")
+    async def send_outreach(outreach_id: str, payload: dict = Body(default={}), c: dict = Depends(actor)):
+        _require_admin(c)
+        doc = await store.get_doc(db, "sb_outreach", outreach_id)
+        if not doc:
+            raise HTTPException(404, "Outreach draft not found.")
+        if doc.get("status") == "sent":
+            return {"ok": True, "id": outreach_id, "status": "sent", "already_sent": True}
+        subject = str((payload or {}).get("subject") or doc.get("subject") or "").strip()[:200]
+        body = str((payload or {}).get("body") or doc.get("body") or "").strip()[:6000]
+        if not subject or not body:
+            raise HTTPException(400, "Subject and email body are required.")
+        to_email = str(doc.get("email") or "").strip()
+        try:
+            from password_reset import send_email
+        except Exception as exc:
+            raise HTTPException(503, f"Email sender is not available: {str(exc)[:120]}")
+        ok, err = await send_email(db, to_email, subject, body)
+        now = store.now_iso()
+        if not ok:
+            await db.sb_outreach.update_one({"id": outreach_id}, {"$set": {
+                "status": "failed", "error": str(err or "Email send failed.")[:300], "updated_at": now}})
+            await store.audit(db, c, "send_outreach", outreach_id, False, str(err or "send failed")[:200])
+            raise HTTPException(502, str(err or "Email send failed."))
+        await db.sb_outreach.update_one({"id": outreach_id}, {"$set": {
+            "status": "sent", "subject": subject, "body": body, "sent_at": now,
+            "sent_by": c.get("id") or "admin", "error": "", "updated_at": now}})
+        lead_id = doc.get("lead_id")
+        if lead_id:
+            lead = await store.get_doc(db, "sb_leads", lead_id)
+            if lead and lead.get("status") not in ("won", "lost"):
+                await db.sb_leads.update_one({"id": lead_id}, {"$set": {
+                    "status": "contacted", "assigned_to": "sls-mgr", "updated_at": now}})
+            await db.sb_lead_events.insert_one({
+                "id": store.new_id(), "cycle_id": doc.get("cycle_id") or "", "lead_id": lead_id,
+                "agent_id": c.get("id") or "admin", "type": "outreach_sent",
+                "detail": "Owner-approved sales email sent from the Second Brain dashboard.",
+                "created_at": now,
+            })
+        await store.audit(db, c, "send_outreach", outreach_id, True, f"to {to_email}"[:200])
+        return {"ok": True, "id": outreach_id, "status": "sent"}
+
     @router.get("/vault")
     async def vault(c: dict = Depends(actor)):
         if not can_view_vault(c):
@@ -304,6 +375,12 @@ def build_router(db, get_current_user, is_admin_user) -> APIRouter:
 
 
 def _report_card(r: dict) -> dict:
+    body = r.get("body") if isinstance(r.get("body"), dict) else {"summary": str(r.get("body") or "")}
+    if isinstance(body, dict) and all(k in body for k in ("departments", "totals", "sales_outcome")):
+        try:
+            body = attach_overseer_view(body, body)
+        except Exception:
+            pass
     return {"id": r.get("id"), "kind": r.get("kind"), "team": r.get("team"), "title": r.get("title"),
             "cycle_id": r.get("cycle_id"), "engine": r.get("engine"), "created_at": r.get("created_at"),
-            "body": r.get("body") if isinstance(r.get("body"), dict) else {"summary": str(r.get("body") or "")}}
+            "body": body}
