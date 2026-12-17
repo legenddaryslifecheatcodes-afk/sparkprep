@@ -85,6 +85,8 @@ def build_router(db, get_current_user, is_admin_user) -> APIRouter:
         visible_agents = [a for a in agents if _sees_team(c, a.get("team")) or a.get("id") == "brain"]
         visible_tasks = [t for t in tasks if _sees_team(c, t.get("team")) or t.get("agent_id") == "brain" or c.get("kind") == "admin"]
         public_content = sorted(await store.all_docs(db, "sb_public_content"), key=lambda x: x.get("created_at") or "", reverse=True)
+        latest_cycle_id = cycles[0].get("id") if cycles else None
+        latest_content = [x for x in public_content if x.get("cycle_id") == latest_cycle_id] if latest_cycle_id else public_content
         can_see_content = _privileged(c) or c.get("team") in ("promotions", "sales")
         vault_ok = can_view_vault(c)
         return {
@@ -95,7 +97,7 @@ def build_router(db, get_current_user, is_admin_user) -> APIRouter:
             "scheduler_running": orchestrator.scheduler_running(),
             "llm_configured": llm.llm_configured(),
             "llm_provider": llm.active_provider(),
-            "latest_public_content": public_content[:40] if can_see_content else [],
+            "latest_public_content": latest_content[:40] if can_see_content else [],
             "metrics": metrics,
             "agents": [{"id": a.get("id"), "name": a.get("name"), "title": a.get("title"), "team": a.get("team"),
                         "level": a.get("level"), "reports_to": a.get("reports_to"), "status": a.get("status")}
