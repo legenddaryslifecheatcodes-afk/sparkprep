@@ -14,6 +14,8 @@ from .core import (
     _finalize, _inbound, _mask, _simple_task, _team_digest, _team_outputs, _think,
 )
 from .promo_content import PROMO_CHECK_LINK
+from .outreach import ensure_outreach_drafts
+from .reporting import attach_report_data, build_report_data
 from .rules import _rule_output, _rule_report
 from .leads import COLD, HOT, NURTURE, UNCLASSIFIED, WARM, rule_score, vault_threshold
 from .org import BUCKETS, CRM_STAGES, TEAMS, get_agent
@@ -292,18 +294,19 @@ async def _stage_sales(db, cycle: dict, ctx: dict) -> dict:
     for aid in ("sls-1", "sls-2", "sls-3"):
         agent = get_agent(aid)
         res = await _think(db, cid, "sales", agent, base,
-                           "Use marketing, promotions and the lead queue. Work the hottest leads first. Give concrete actions and priorities.",
+                           "Use marketing, promotions and the lead queue. Work the hottest leads first. Give concrete actions and priorities. The next step for each active lead is a human-reviewed email that the owner sends from the dashboard.",
                            ANALYSIS_SCHEMA, lambda a=agent: _rule_output(a, base))
         results.append(await _finalize(db, res))
     mgr = get_agent("sls-mgr")
     mctx = {**base, "teammate_outputs": _team_digest(results)}
     res = await _think(db, cid, "sales", mgr, mctx,
-                       "Form your OWN independent sales strategy (in 'strategy'). Set today's lead priorities, hottest leads first. Then hand priorities back.",
+                       "Form your OWN independent sales strategy (in 'strategy'). Set today's lead priorities, hottest leads first. Sales drafts a human-reviewed outreach email for each lead moved to sales; the owner sends it from the dashboard. Then hand priorities back.",
                        MANAGER_SCHEMA, lambda: _rule_output(mgr, mctx))
     results.append(await _finalize(db, res, allow_strategy=True, handoff_to="acquisitions"))
 
     # Sales Manager takes the hottest leads into the sales pipeline. Cold and nurture leads stay in the queue.
     moved = []
+    # Draft one human-reviewed outreach email for each lead in active sales. Nothing sends automatically.
     hot_or_warm = [q for q in queue if q.get("bucket") in (HOT, WARM) or int(q.get("score") or 0) >= 50]
     for item in hot_or_warm[:5]:
         lid = item.get("lead_id")
@@ -315,7 +318,8 @@ async def _stage_sales(db, cycle: dict, ctx: dict) -> dict:
                 "detail": f"Taken into sales (score {item.get('score')}, {item.get('bucket')}).", "created_at": now_iso(),
             })
             moved.append(lid)
-    return {"results": results, "moved_to_sales": moved}
+    drafted = await ensure_outreach_drafts(db, cid)
+    return {"results": results, "moved_to_sales": moved, "outreach_drafted": len(drafted)}
 
 
 async def _stage_acquisitions(db, cycle: dict, ctx: dict) -> dict:
@@ -343,20 +347,22 @@ async def _stage_acquisitions(db, cycle: dict, ctx: dict) -> dict:
         "notes": "Rules engine report.",
     }
     res = await _think(db, cid, "acquisitions", mgr, mctx,
-                       "Combine all team data (good, bad, in between). Write the daily operations report: what worked, what failed, weaknesses, what needs attention. Then send feedback to Marketing.",
+                       "Combine all team data (good, bad, in between). Write the daily operations report: what worked, what failed, weaknesses, what needs attention. If there is no sale (no won lead and no paid payment), say plainly that the team FAILED productivity. Then send feedback to Marketing.",
                        REPORT_SCHEMA, m_fallback)
     report = res["out"].get("report") if isinstance(res["out"].get("report"), dict) else fallback_report
     report = _normalize_report(report, fallback_report)
     if not res["out"].get("handoff"):
         res["out"]["handoff"] = {"summary": report.get("feedback_to_marketing") or fallback_report["feedback_to_marketing"], "items": []}
     res = await _finalize(db, res, handoff_to="marketing")
+    report = attach_report_data(report, await build_report_data(db, cid))
     results.append(res)
 
     now = datetime.now(timezone.utc)
     kind_title = "Daily Operations Report"
+    cycle_label = f"Cycle {cycle.get('number')} - " if cycle.get("number") else ""
     report_doc = await store.insert(db, "sb_reports", {
         "cycle_id": cid, "kind": "daily", "team": "acquisitions", "agent_id": "acq-mgr",
-        "title": f"{kind_title} - {today_str()}", "body": report, "feedback_to_marketing": report.get("feedback_to_marketing", ""),
+        "title": f"{kind_title} - {cycle_label}{today_str()}", "body": report, "feedback_to_marketing": report.get("feedback_to_marketing", ""),
         "period_start": today_str(), "period_end": today_str(), "engine": res["engine"],
     })
     extra = []
@@ -364,14 +370,14 @@ async def _stage_acquisitions(db, cycle: dict, ctx: dict) -> dict:
         start = (now - timedelta(days=7)).date().isoformat()
         extra.append(await store.insert(db, "sb_reports", {
             "cycle_id": cid, "kind": "weekly", "team": "acquisitions", "agent_id": "acq-mgr",
-            "title": f"Weekly Operations Report - week of {start}", "body": {**report, "title": "Weekly Operations Report"},
+            "title": f"Weekly Operations Report - {cycle_label}week of {start}", "body": {**report, "title": "Weekly Operations Report"},
             "period_start": start, "period_end": today_str(), "engine": res["engine"],
         }))
     if now.day == 1:
         start = now.date().replace(day=1).isoformat()
         extra.append(await store.insert(db, "sb_reports", {
             "cycle_id": cid, "kind": "monthly", "team": "acquisitions", "agent_id": "acq-mgr",
-            "title": f"Monthly Operations Report - {now.strftime('%Y-%m')}", "body": {**report, "title": "Monthly Operations Report"},
+            "title": f"Monthly Operations Report - {cycle_label}{now.strftime('%Y-%m')}", "body": {**report, "title": "Monthly Operations Report"},
             "period_start": start, "period_end": today_str(), "engine": res["engine"],
         }))
     return {"results": results, "report": report_doc, "extra_reports": extra}
@@ -419,13 +425,16 @@ async def _stage_brain(db, cycle: dict, ctx: dict) -> dict:
         }
 
     res = await _think(db, cid, "brain", agent, b_ctx,
-                       "Oversee all departments. Was the loop healthy (every department produced output, hot leads handled, feedback sent back)? Write the oversight report.",
+                       "Oversee all departments. Was the loop healthy (every department produced output, hot leads handled, feedback sent back)? Write the oversight report. If there is no sale, say plainly that the team FAILED productivity. List what each department did before the totals.",
                        BRAIN_SCHEMA, fallback)
     res = await _finalize(db, res)
     rep = res["out"].get("report") if isinstance(res["out"].get("report"), dict) else (fallback()["report"])
+    rep = attach_report_data(rep, await build_report_data(db, cid))
+    cycle_label = f"Cycle {cycle.get('number')} - " if cycle.get("number") else ""
     report_doc = await store.insert(db, "sb_reports", {
         "cycle_id": cid, "kind": "oversight", "team": "brain", "agent_id": "brain",
-        "title": str(rep.get("title") or f"Second Brain Oversight - {today_str()}")[:200], "body": rep,
+        "title": f"Second Brain Oversight - {cycle_label}{today_str()}"[:200], "body": rep,
         "period_start": today_str(), "period_end": today_str(), "engine": res["engine"],
     })
     return {"results": [res], "report": report_doc}
+
