@@ -31,6 +31,7 @@ from .core import (
     collect_metrics,
 )
 from .org import TEAMS, get_agent
+from .reporting import attach_report_data, build_report_data
 from .stages import (
     _stage_acquisitions, _stage_brain, _stage_leads, _stage_marketing, _stage_promotions, _stage_sales,
 )
@@ -49,6 +50,8 @@ def is_running() -> bool:
 async def _cycle_stats(db, cycle_id: str) -> dict:
     tasks = [t for t in await store.all_docs(db, "sb_tasks") if t.get("cycle_id") == cycle_id]
     reports = [r for r in await store.all_docs(db, "sb_reports") if r.get("cycle_id") == cycle_id]
+    outreach = await store.all_docs(db, "sb_outreach")
+    metrics = await collect_metrics(db)
     return {
         "tasks": len(tasks),
         "tasks_done": sum(1 for t in tasks if t.get("status") == "done"),
@@ -59,6 +62,10 @@ async def _cycle_stats(db, cycle_id: str) -> dict:
         "strategies": len([s for s in await store.all_docs(db, "sb_strategies") if s.get("cycle_id") == cycle_id]),
         "public_content": len([c for c in await store.all_docs(db, "sb_public_content") if c.get("cycle_id") == cycle_id]),
         "handoffs": len([h for h in await store.all_docs(db, "sb_handoffs") if h.get("cycle_id") == cycle_id]),
+        "outreach_drafted": len([o for o in outreach if o.get("cycle_id") == cycle_id]),
+        "outreach_sent": metrics["outreach"]["sent"],
+        "sales_won": metrics["leads"]["by_status"].get("won", 0),
+        "sales_revenue": metrics["revenue"]["total_dollars"],
         "reports": [r.get("kind") for r in reports],
     }
 
@@ -121,6 +128,7 @@ async def run_brain_report(db, label: str = "daily") -> dict:
         recent_reports = [r for r in await store.all_docs(db, "sb_reports") if r.get("team") == "acquisitions"][-3:]
         agent = get_agent("brain")
         b_ctx = {**ctx, "teams": outputs, "recent_acquisitions_reports": [{"title": r.get("title"), "summary": (r.get("body") or {}).get("summary")} for r in recent_reports]}
+        report_data = await build_report_data(db, last_id or "")
         stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
         def fallback():
@@ -142,6 +150,7 @@ async def run_brain_report(db, label: str = "daily") -> dict:
                            f"Write the {label} Second Brain report for upper management: what the 20-agent team and the rest of the site system did, key numbers, risks and actions.",
                            BRAIN_SCHEMA, fallback)
         rep = res["out"].get("report") if isinstance(res["out"].get("report"), dict) else fallback()["report"]
+        rep = attach_report_data(rep, report_data)
         doc = await store.insert(db, "sb_reports", {
             "cycle_id": last_id or "", "kind": "brain_daily", "team": "brain", "agent_id": "brain",
             "title": str(rep.get("title") or f"Second Brain {label.title()} Report - {stamp}")[:200], "body": rep,
