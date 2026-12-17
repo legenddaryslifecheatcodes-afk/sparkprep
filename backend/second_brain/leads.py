@@ -187,4 +187,4 @@ def can_update_lead_status(actor: dict) -> bool:
         return True
     if actor.get("kind") != "agent":
         return False
-    return actor.get("id") in ({"brain", "sls-mgr"} | LEADS_DEPARTMENT_IDS) or actor.get("team") == "leads"
+    return actor.get("id") in ({"sls-mgr"} | LEADS_DEPARTMENT_IDS) or actor.get("team") == "leads"
