@@ -144,6 +144,16 @@ async def build_report_data(db, cycle_id: str, metrics: dict | None = None) -> d
         sent = _num(outreach_metrics.get("sent"), sent)
         failed_send = _num(outreach_metrics.get("failed"), failed_send)
 
+    social_posts = await store.all_docs(db, "sb_social_posts")
+    social_counts = {k: sum(1 for p in social_posts if p.get("status") == k)
+                     for k in ("published", "failed", "needs_approval", "ready", "not_connected", "held", "queued")}
+    social_configured = False
+    try:
+        from .social import get_settings as _social_settings
+        social_configured = bool((await _social_settings(db)).get("webhook_url"))
+    except Exception:
+        social_configured = False
+
     tasks_done = sum(1 for t in tasks if t.get("status") == "done")
     tasks_failed = sum(1 for t in tasks if t.get("status") == "failed")
     won = _num(by_status.get("won"))
@@ -243,6 +253,11 @@ async def build_report_data(db, cycle_id: str, metrics: dict | None = None) -> d
             "failed": failed_send,
             "total": len(outreach),
         },
+        "social": {
+            **social_counts,
+            "total": len(social_posts),
+            "configured": social_configured,
+        },
     }
 
     return {
@@ -315,6 +330,18 @@ def build_overseer_view(data: dict) -> dict:
             "title": f"{so['outreach_failed']} sales email send failure(s)",
             "detail": "Open Sales outreach to see the send error and retry.",
         })
+    social = totals.get("social") or {}
+    social_published = int(social.get("published") or 0)
+    social_failed = int(social.get("failed") or 0)
+    social_needs = int(social.get("needs_approval") or 0)
+    social_not_connected = int(social.get("not_connected") or 0)
+    social_ready = int(social.get("ready") or 0)
+    if social_failed:
+        errors.append({
+            "kind": "error",
+            "title": f"{social_failed} LSF social post(s) failed",
+            "detail": "Open LSF Social to see the publisher error and retry after the connection is fixed.",
+        })
 
     concerns: list[dict] = []
     if not so.get("sale_made"):
@@ -353,12 +380,25 @@ def build_overseer_view(data: dict) -> dict:
             concerns.append({"kind": "concern", "title": f"{d['label']} produced no findings or strategy", "detail": "The department gave no evidence-based output in this cycle."})
     if not departments["sales"]["strategies"]:
         concerns.append({"kind": "concern", "title": "Sales has no strategy", "detail": "Sales must record a strategy before it can work the queue."})
-    if int(totals.get("public_content") or 0) and not sent and not so.get("sale_made"):
+    if social_needs:
         concerns.append({
             "kind": "concern",
-            "title": "Content is ready but not published",
-            "detail": f"{totals['public_content']} public item(s) are ready on the dashboard. The database has no record that they were posted on social channels.",
+            "title": f"{social_needs} LSF social post(s) need approval",
+            "detail": "These posts do not pass the SparkPrep brand policy and do not match an active meeting approval.",
         })
+    if int(totals.get("public_content") or 0) and not social_published:
+        if not social.get("configured"):
+            concerns.append({
+                "kind": "concern",
+                "title": "LSF social publisher not connected",
+                "detail": f"{totals['public_content']} public item(s) are ready, but no social publisher is connected and 0 LSF social posts were sent.",
+            })
+        else:
+            concerns.append({
+                "kind": "concern",
+                "title": "Content is ready but not published",
+                "detail": f"{totals['public_content']} public item(s) are ready. LSF has 0 published social posts; {social_ready} approved post(s) wait, {social_not_connected} are not connected and {social_needs} need approval.",
+            })
 
     recourse: list[str] = []
     if so.get("in_sales_leads") and not sent:
@@ -371,8 +411,19 @@ def build_overseer_view(data: dict) -> dict:
         recourse.append("Acquisitions: reconcile won leads with payment records before reporting revenue.")
     if int(lead_totals.get("unclassified") or 0):
         recourse.append(f"Leads: classify the {lead_totals['unclassified']} unclassified lead(s) and place hot leads in the Lead Vault.")
-    if int(totals.get("public_content") or 0):
-        recourse.append(f"Promotions/Owner: publish the {totals['public_content']} ready public item(s) on the channels. Dashboard drafts do not reach buyers until someone posts them.")
+    if int(totals.get("public_content") or 0) and not social_published:
+        if not social.get("configured"):
+            recourse.append("Owner: connect the LSF social channels once in LSF Social settings with the publishing webhook. After that, brand-safe and meeting-approved posts publish without per-post sign-off.")
+        elif social_needs:
+            recourse.append(f"Owner/Promotions: add a meeting approval for the {social_needs} post(s) that need approval, or approve them in LSF Social.")
+        elif social_ready:
+            recourse.append(f"Owner/Promotions: click Publish ready posts now for the {social_ready} approved post(s), or turn on auto-post.")
+        elif social_not_connected:
+            recourse.append("Owner: connect the LSF social publisher, then click Publish ready posts now.")
+        elif social_failed:
+            recourse.append("Owner: check the LSF social webhook, then retry the failed posts in LSF Social.")
+    elif social_published:
+        recourse.append(f"LSF social: {social_published} post(s) are published on the LSF channels. Keep the brand and meeting approvals current.")
     if agent_errors:
         recourse.append("Operations: review the agent task errors listed above and fix the root cause. Do not hide fallback errors.")
     if so.get("outreach_failed"):
