@@ -8,11 +8,11 @@ publishes without per-post owner sign-off when it:
 Everything else waits in the dashboard as "needs approval". Private contact data is
 never posted, even with a meeting approval.
 
-Publishing uses the owner-connected social publishing webhook (LSF_SOCIAL_WEBHOOK_URL
-or the saved settings in the dashboard), with optional per-channel webhooks. The
-webhook forwards each post to the owner's social publishing tool, which posts to the
-connected LSF accounts. If no webhook is connected for a channel, the post is marked
-"not connected". We never fake a post.
+Publishing uses the direct Meta connection for Facebook Page and Instagram Business
+when the owner connected it inside SparkPrep. Other channels use the owner-connected
+social publishing webhook (LSF_SOCIAL_WEBHOOK_URL or the saved settings in the
+dashboard), with optional per-channel webhooks. If no direct connection or webhook
+is connected for a channel, the post is marked "not connected". We never fake a post.
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ import re
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 
-from . import store
+from . import meta, store
 
 logger = logging.getLogger("sparkprep.second_brain")
 
@@ -234,21 +234,28 @@ async def get_settings(db) -> dict:
     }
 
 
-def public_settings(settings: dict) -> dict:
+def public_settings(settings: dict, meta_status: dict | None = None) -> dict:
     url = settings.get("webhook_url") or ""
     host = (urlparse(url).hostname or "") if url else ""
     conns = settings.get("channel_connections") or {}
+    meta_status = meta_status or {}
+    direct_map = {
+        "facebook": bool(meta_status.get("page_connected")),
+        "instagram": bool(meta_status.get("instagram_connected")),
+    }
     channels = []
     public_conns = {}
     for key, label, needs_media in CHANNEL_DETAILS:
         target = _channel_target(settings, key)
         conn = conns.get(key) or {}
         own_url = str(conn.get("webhook_url") or "")
+        direct = bool(direct_map.get(key))
         channels.append({
             "key": key,
             "label": label,
             "needs_media": needs_media,
-            "connected": bool(target.get("webhook_url")),
+            "connected": bool(target.get("webhook_url")) or direct,
+            "direct": direct,
             "own_webhook": bool(own_url),
         })
         public_conns[key] = {
@@ -469,13 +476,43 @@ async def _post_webhook(settings: dict, post: dict) -> tuple[bool, dict | str]:
     return True, {"external_id": external_id, "permalink": permalink}
 
 
+async def _channel_is_connected(db, settings: dict, channel: str) -> bool:
+    if _channel_target(settings, channel).get("webhook_url"):
+        return True
+    try:
+        return await meta.channel_connected(db, channel)
+    except Exception:
+        return False
+
+
 async def _deliver_post(db, post: dict, settings: dict, actor_label: str = "auto") -> dict:
     """Try to publish one approved post and record the real result."""
-    target = _channel_target(settings, post.get("channel") or "")
-    if not target.get("webhook_url"):
+    channel = str(post.get("channel") or "").strip().lower()
+    target = _channel_target(settings, channel)
+    direct = False
+    try:
+        direct = await meta.channel_connected(db, channel)
+    except Exception:
+        direct = False
+    if direct:
+        ok, result = await meta.publish_post(db, channel, post)
+        if ok:
+            info = result if isinstance(result, dict) else {}
+            fields = {
+                "status": "published", "published_at": store.now_iso(), "error": "",
+                "external_id": info.get("external_id") or "",
+                "permalink": info.get("permalink") or "",
+                "detail": f"Published to LSF {_channel_label(channel)} directly from SparkPrep.",
+                "publisher": "meta_direct",
+            }
+        else:
+            fields = {"status": "failed", "error": str(result)[:300],
+                      "detail": "Meta did not accept this post. Check the Meta connection and the post, then retry.",
+                      "publisher": "meta_direct"}
+    elif not target.get("webhook_url"):
         fields = {
             "status": "not_connected",
-            "detail": f"No publishing webhook is connected for {_channel_label(post.get('channel') or '')}. Add it once in LSF Social settings.",
+            "detail": f"No direct connection or publishing webhook is connected for {_channel_label(channel)}. Connect it once in LSF Social settings.",
             "error": "",
         }
     else:
@@ -486,7 +523,7 @@ async def _deliver_post(db, post: dict, settings: dict, actor_label: str = "auto
                 "status": "published", "published_at": store.now_iso(), "error": "",
                 "external_id": info.get("external_id") or "",
                 "permalink": info.get("permalink") or "",
-                "detail": f"Published to LSF {post.get('channel')} channel through the connected publisher.",
+                "detail": f"Published to LSF {channel} channel through the connected publisher.",
             }
         else:
             fields = {"status": "failed", "error": str(result)[:300],
@@ -508,10 +545,10 @@ async def _create_post(db, content: dict, settings: dict, approvals: list[dict],
         if not settings.get("enabled") or not settings.get("auto_post"):
             status = "ready"
             detail = "Auto-post is off. Click Publish ready posts now to send this approved post."
-        elif not _channel_target(settings, content.get("channel") or "").get("webhook_url"):
+        elif not await _channel_is_connected(db, settings, content.get("channel") or ""):
             status = "not_connected"
             detail = "The post is approved, but LSF social publisher is not connected yet."
-    if decision["approved"] and not auto and not _channel_target(settings, content.get("channel") or "").get("webhook_url"):
+    if decision["approved"] and not auto and not await _channel_is_connected(db, settings, content.get("channel") or ""):
         status = "not_connected"
         detail = "The post is approved, but LSF social publisher is not connected yet."
     link = _first_link(_content_text(content))
@@ -661,7 +698,10 @@ async def publish_ready(db, cycle_id: str | None = None, actor: dict | None = No
     if actor:
         await store.audit(db, actor, "publish_lsf_social", cycle_id or "all", True,
                           f"delivered {delivered}, failed {failed}")
-    return {"cycle_id": cycle_id, "delivered": delivered, "failed": failed, "configured": bool(settings.get("webhook_url"))}
+    configured = bool(settings.get("webhook_url"))
+    if not configured:
+        configured = any([await meta.channel_connected(db, "facebook"), await meta.channel_connected(db, "instagram")])
+    return {"cycle_id": cycle_id, "delivered": delivered, "failed": failed, "configured": configured}
 
 
 def _validate_media_url(url: str) -> str:
@@ -804,7 +844,8 @@ async def overview(db, limit: int = 80) -> dict:
         item["body"] = str(item.get("body") or "")[:1500]
         safe_posts.append(item)
 
-    pub = public_settings(settings)
+    meta_status = await meta.public_status(db)
+    pub = public_settings(settings, meta_status)
     cycles = await store.all_docs(db, "sb_cycles")
     cycles.sort(key=lambda c: c.get("started_at") or c.get("created_at") or "", reverse=True)
     latest_cycle = cycles[0].get("id") if cycles else ""
@@ -849,6 +890,7 @@ async def overview(db, limit: int = 80) -> dict:
         "promotions": promotions,
         "approvals": approvals[:60],
         "active_approvals": len([a for a in approvals if a.get("active", True)]),
+        "meta": meta_status,
     }
 
 
