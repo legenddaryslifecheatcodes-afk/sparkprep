@@ -161,7 +161,26 @@ DASHBOARD_HTML = r"""<!doctype html>
     <h2>LSF Social <span class="tag">Legenddary Spark Force has its own social media presence. Brand-safe or meeting-approved posts publish without per-post sign-off.</span></h2>
     <div id="socialSummary" class="muted">Loading...</div>
     <div id="socialMsg" class="msg"></div>
-    <details class="socialbox"><summary>Social connection and auto-post settings (owner)</summary>
+    <details class="socialbox" open><summary>Direct Facebook &amp; Instagram connection (inside SparkPrep)</summary>
+      <div class="body">
+        <div id="metaStatus" class="small" style="margin-bottom:8px">Loading...</div>
+        <div class="row">
+          <div style="flex:1;min-width:220px"><label for="metaAppId">Meta App ID</label><input id="metaAppId" type="text" placeholder="Numbers from Meta App Settings &gt; Basic"></div>
+          <div style="flex:1;min-width:220px"><label for="metaAppSecret">Meta App Secret (hidden after save)</label><input id="metaAppSecret" type="password" autocomplete="new-password" placeholder="Paste once; leave blank to keep saved"></div>
+        </div>
+        <label>Callback URL (copy this into Meta &rarr; Facebook Login &rarr; Settings &rarr; Valid OAuth Redirect URIs)</label>
+        <code id="metaRedirectUri" style="display:block;background:#0f1629;border:1px solid var(--line);border-radius:8px;padding:8px;word-break:break-all;font-size:12px"></code>
+        <div class="hint muted small">This exact address must match Meta by one character, including https:// and the path.</div>
+        <div class="seoactions">
+          <button type="button" id="metaSaveBtn">Save Meta app</button>
+          <button type="button" id="metaConnectBtn">Connect Facebook &amp; Instagram</button>
+          <button type="button" class="alt" id="metaDisconnectBtn">Disconnect</button>
+        </div>
+        <div id="metaMsg" class="msg"></div>
+        <div class="hint muted small">After Connect, a Meta window opens. Log in, choose the LSF Facebook Page, allow the listed permissions, and finish. Close that tab, click Refresh here, and LSF posts directly to the Page and its linked Instagram Business account. No Postiz or Ayrshare account is needed for Facebook or Instagram. Tokens are stored encrypted and are never shown again.</div>
+      </div>
+    </details>
+    <details class="socialbox"><summary>Other channels, webhook and auto-post settings (owner)</summary>
       <div class="body">
         <div class="row">
           <label><input type="checkbox" id="socialEnabled"> LSF social posting on</label>
@@ -172,7 +191,7 @@ DASHBOARD_HTML = r"""<!doctype html>
         <div class="hint muted small"><b>Where does this come from?</b> A social posting tool gives you this address after you connect your LSF accounts there. For example: Postiz, Ayrshare, or a Make/Zapier webhook. SparkPrep cannot create this address for you.</div>
         <label for="socialToken">Tool password or token (optional — only if your posting tool shows one)</label>
         <input id="socialToken" type="password" autocomplete="new-password" placeholder="Paste only if your tool gives you a token">
-        <div class="hint muted small"><b>Where does this come from?</b> Some posting tools give a password or "API token" together with the webhook. Paste it here. If your tool shows no token, leave this box empty. You do not make this token in SparkPrep. The saved token is hidden after you save.</div>
+        <div class="hint muted small"><b>Where does this come from?</b> Some posting tools give you a password or "API token" together with the webhook. Paste it here. If your tool shows no token, leave this box empty. You do not make this token in SparkPrep. The saved token is hidden after you save.</div>
         <div class="hint muted small">Optional: give one channel its own webhook if a separate tool posts to that channel. Each channel webhook comes from that tool. Leave a channel blank to use the shared webhook above. Connect each account once in your posting tool. Instagram, TikTok and YouTube need an image or video URL for each post.</div>
         <div id="socialChannelFields"></div>
         <div class="row">
@@ -506,8 +525,26 @@ function socialStatusPill(status) {
   return pill(String(status || '').replace(/_/g, ' '), map[status] || '');
 }
 
+function renderMeta(d) {
+  const m = d.meta || {};
+  const st = document.getElementById('metaStatus');
+  if (!st) return;
+  st.innerHTML =
+    pill(m.configured ? 'Meta app saved' : 'Meta app not set', m.configured ? 'ok' : 'pending') + ' ' +
+    pill(m.page_connected ? 'Facebook Page connected' : 'Facebook Page not connected', m.page_connected ? 'ok' : 'pending') + ' ' +
+    pill(m.instagram_connected ? 'Instagram connected' : 'Instagram not connected', m.instagram_connected ? 'ok' : 'pending') +
+    (m.page_connected ? '<div style="margin-top:4px">Page: <b>' + esc(m.page_name || m.page_id) + '</b>' +
+      (m.instagram_connected ? ' &middot; Instagram: <b>@' + esc(m.ig_username || m.ig_user_id) + '</b>' : ' &middot; No Instagram Business account linked to this Page') + '</div>' : '') +
+    (m.token_error ? '<div style="color:var(--red);margin-top:4px">' + esc(m.token_error) + '</div>' : '');
+  document.getElementById('metaAppId').value = m.app_id || '';
+  document.getElementById('metaRedirectUri').textContent = m.redirect_uri || '';
+  document.getElementById('metaConnectBtn').disabled = !m.configured;
+  document.getElementById('metaDisconnectBtn').style.display = (m.page_connected || m.instagram_connected) ? '' : 'none';
+}
+
 function renderSocial(d) {
   socialState = d;
+  renderMeta(d);
   const s = d.settings || {}, c = d.counts || {};
   const channels = d.channels || s.channels || [];
   const connectedCount = channels.filter(ch => ch.connected).length;
@@ -519,7 +556,7 @@ function renderSocial(d) {
     esc(d.active_approvals || 0) + ' active meeting approval(s) &middot; ' +
     esc(c.published || 0) + ' published, ' + esc(c.needs_approval || 0) + ' need approval, ' +
     esc(c.ready || 0) + ' ready, ' + esc(c.not_connected || 0) + ' not connected, ' + esc(c.failed || 0) + ' failed</span>' +
-    (!s.configured ? '<div class="small" style="color:var(--gold)">Not connected: add your social publishing webhook once below. Until then, LSF approves posts but does not send them.</div>' : '');
+    (!s.configured ? '<div class="small" style="color:var(--gold)">Not connected: connect Facebook &amp; Instagram directly above, or add a webhook for other channels. Until then, LSF approves posts but does not send them.</div>' : '');
   document.getElementById('socialEnabled').checked = !!s.enabled;
   document.getElementById('socialAuto').checked = !!s.auto_post;
   document.getElementById('socialWebhook').value = s.webhook_url || '';
@@ -529,7 +566,7 @@ function renderSocial(d) {
     const conn = (s.channel_connections || {})[ch.key] || {};
     return '<div class="row" style="align-items:flex-end;border-top:1px solid var(--line);padding-top:6px;margin-top:6px">' +
       '<div style="flex:2;min-width:220px"><label>' + esc(ch.label) + ' webhook ' +
-      (ch.connected ? pill(ch.own_webhook ? 'own webhook' : 'shared webhook', 'ok') : pill('not connected', 'pending')) + '</label>' +
+      (ch.connected ? (ch.direct ? pill('direct connected', 'ok') : pill(ch.own_webhook ? 'own webhook' : 'shared webhook', 'ok')) : pill('not connected', 'pending')) + '</label>' +
       '<input type="text" data-channel-url="' + esc(ch.key) + '" value="' + esc(conn.webhook_url || '') + '" placeholder="https://... (leave blank to use shared webhook)"></div>' +
       '<div style="flex:1;min-width:160px"><label>Tool token (optional; blank keeps saved)</label>' +
       '<input type="password" data-channel-token="' + esc(ch.key) + '" autocomplete="new-password" placeholder="Only if your tool shows one"></div></div>';
@@ -567,6 +604,67 @@ async function loadSocial() {
   const d = await r.json();
   renderSocial(d);
 }
+
+document.getElementById('metaSaveBtn').addEventListener('click', async () => {
+  const msg = document.getElementById('metaMsg');
+  const btn = document.getElementById('metaSaveBtn');
+  const appId = (document.getElementById('metaAppId').value || '').trim();
+  const secret = (document.getElementById('metaAppSecret').value || '').trim();
+  const body = {};
+  if (appId) body.app_id = appId;
+  if (secret) body.app_secret = secret;
+  if (!appId && !secret) { msg.textContent = 'Enter the Meta App ID and App Secret first.'; return; }
+  btn.disabled = true;
+  msg.textContent = 'Saving Meta app settings...';
+  try {
+    const d = await postSocial('/meta/config', body);
+    if (d) {
+      document.getElementById('metaAppSecret').value = '';
+      msg.textContent = 'Meta app settings saved. Copy the Callback URL into Meta, then click Connect Facebook & Instagram.';
+    }
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+document.getElementById('metaConnectBtn').addEventListener('click', async () => {
+  const msg = document.getElementById('metaMsg');
+  const btn = document.getElementById('metaConnectBtn');
+  btn.disabled = true;
+  msg.textContent = 'Opening Meta...';
+  const win = window.open('about:blank', '_blank');
+  try {
+    const r = await api('/social/meta/connect', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      if (win) win.close();
+      msg.textContent = d.detail || ('Could not start Meta connect (' + r.status + ')');
+      return;
+    }
+    if (win) { try { win.opener = null; } catch (e) {} win.location.href = d.authorize_url; }
+    else { window.location.href = d.authorize_url; }
+    msg.textContent = 'Meta opened in a new tab. Log in, choose the LSF Page, click Allow, then close that tab and click Refresh here.';
+  } catch (err) {
+    if (win) win.close();
+    msg.textContent = 'Could not start Meta connect: ' + err;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+document.getElementById('metaDisconnectBtn').addEventListener('click', async () => {
+  const msg = document.getElementById('metaMsg');
+  if (!confirm('Disconnect Meta and delete the stored Facebook Page token from SparkPrep?')) return;
+  const btn = document.getElementById('metaDisconnectBtn');
+  btn.disabled = true;
+  msg.textContent = 'Disconnecting Meta...';
+  try {
+    const d = await postSocial('/meta/disconnect', {});
+    if (d) msg.textContent = 'Meta disconnected. The stored token was cleared.';
+  } finally {
+    btn.disabled = false;
+  }
+});
 
 document.getElementById('socialSaveBtn').addEventListener('click', async () => {
   const body = {
