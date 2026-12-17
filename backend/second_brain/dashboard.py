@@ -131,6 +131,11 @@ DASHBOARD_HTML = r"""<!doctype html>
     <div id="reports"></div>
   </section>
 
+  <section id="publicSection">
+    <h2>Promotions public content <span class="tag">Ready to publish: Facebook, Instagram, TikTok, X, YouTube, LinkedIn and author/publisher forums</span></h2>
+    <div id="publicContent"></div>
+  </section>
+
   <section id="vaultSection" style="display:none">
     <h2>Lead Vault <span class="tag">Restricted: Leads team, Acquisitions Manager, Second Brain, upper management</span></h2>
     <div id="vault"></div>
@@ -169,7 +174,7 @@ function render(d) {
     card('Paid revenue', money(rev.total_dollars), 'green'),
     card('Free checks', (m.free_checks || {}).total || 0, ''),
     card('Page views today', (m.traffic || {}).todays_pageviews || 0, ''),
-    card('AI model', d.llm_configured ? 'Claude on' : 'rules only', d.llm_configured ? 'green' : ''),
+    card('AI model', d.llm_configured ? (d.llm_provider === 'groq' ? 'Groq on' : (d.llm_provider === 'claude' ? 'Claude on' : 'AI on')) : 'rules only', d.llm_configured ? 'green' : ''),
   ].join('');
 
   const teams = {};
@@ -185,17 +190,32 @@ function render(d) {
   document.getElementById('cycles').innerHTML = (d.latest_cycles || []).map(c =>
     '<div style="margin-bottom:8px">' + pill('#' + esc(c.number), c.status === 'done' ? 'ok' : (c.status === 'failed' ? 'fail' : '')) +
     ' ' + esc(c.trigger) + ' <span class="muted small">' + esc((c.started_at || '').replace('T', ' ').slice(0, 19)) + ' UTC</span>' +
-    (c.stats && c.stats.tasks ? '<div class="muted small">tasks ' + esc(c.stats.tasks_done) + '/' + esc(c.stats.tasks) + ', findings ' + esc(c.stats.findings || 0) + ', strategies ' + esc(c.stats.strategies || 0) + ', handoffs ' + esc(c.stats.handoffs || 0) + ', Claude calls ' + esc(c.stats.llm_calls || 0) + '</div>' : '') +
+    (c.stats && c.stats.tasks ? '<div class="muted small">tasks ' + esc(c.stats.tasks_done) + '/' + esc(c.stats.tasks) + ', findings ' + esc(c.stats.findings || 0) + ', public content ' + esc(c.stats.public_content || 0) + ', strategies ' + esc(c.stats.strategies || 0) + ', handoffs ' + esc(c.stats.handoffs || 0) + ', AI calls ' + esc(c.stats.llm_calls || 0) + '</div>' : '') +
     '</div>'
   ).join('') || '<div class="muted">No loop cycle has run yet.</div>';
 
   document.getElementById('tasks').innerHTML = '<table><tr><th>Agent</th><th>Stage</th><th>Status</th><th>Summary</th></tr>' +
     (d.recent_tasks || []).slice(0, 12).map(t =>
       '<tr><td>' + esc(t.agent_name) + '</td><td>' + esc(t.stage) + '</td><td>' + pill(t.status, t.status === 'done' ? 'ok' : 'fail') +
-      (t.engine === 'claude' ? ' ' + pill('Claude') : '') + '</td><td class="small">' + esc(t.summary || t.error || '') + '</td></tr>'
+      (t.engine && t.engine !== 'rules' ? ' ' + pill(t.engine === 'groq' ? 'Groq' : (t.engine === 'claude' ? 'Claude' : t.engine)) : '') + '</td><td class="small">' + esc(t.summary || t.error || '') + '</td></tr>'
     ).join('') + '</table>';
 
   document.getElementById('reports').innerHTML = (d.latest_reports || []).map(repHtml).join('') || '<div class="muted">No reports yet.</div>';
+  document.getElementById('publicContent').innerHTML = (d.latest_public_content || []).map(contentHtml).join('') || '<div class="muted">No public content yet. Promotions writes posts, video scripts, poster briefs, forum posts and engagement replies in each cycle.</div>';
+}
+
+function contentHtml(c) {
+  const tags = (c.hashtags || []).map(h => pill(h)).join(' ');
+  return '<details><summary>' + pill(c.channel || '?') + ' ' + pill(c.format || 'post') + ' ' + esc(c.title || '') +
+    (c.when ? ' <span class="muted small">' + esc(c.when) + '</span>' : '') + '</summary><div class="body">' +
+    (c.hook ? '<div><b>Hook:</b> ' + esc(c.hook) + '</div>' : '') +
+    '<div><b>Copy:</b><div style="white-space:pre-wrap">' + esc(c.body || '') + '</div></div>' +
+    (c.asset ? '<div><b>Visual / shot list:</b> ' + esc(c.asset) + '</div>' : '') +
+    (c.cta ? '<div><b>CTA:</b> ' + esc(c.cta) + '</div>' : '') +
+    (c.engagement ? '<div><b>Engagement:</b> ' + esc(c.engagement) + '</div>' : '') +
+    (tags ? '<div><b>Hashtags:</b> ' + tags + '</div>' : '') +
+    '<div class="muted small">' + esc(c.status || 'draft_ready') + ' · ' + esc(c.agent_id || '') + '</div>' +
+    '</div></details>';
 }
 
 function card(k, v, cls) { return '<div class="card"><div class="k">' + esc(k) + '</div><div class="v ' + (cls || '') + '">' + esc(v) + '</div></div>'; }
