@@ -2,6 +2,7 @@
 
 The Second Brain overseer is read-only here too: it may GET the social status, but any
 non-GET request with the brain agent key is refused and logged in the audit trail.
+The owner can publish any Promotions item to a channel with one click.
 """
 from __future__ import annotations
 
@@ -82,6 +83,19 @@ def build_social_router(db, get_current_user, is_admin_user) -> APIRouter:
         payload = payload or {}
         res = await social.publish_ready(db, cycle_id=payload.get("cycle_id") or None, actor=c)
         return {"ok": True, **res, **(await social.overview(db))}
+
+    @router.post("/social/promotions/{content_id}/publish")
+    async def publish_lsf_promotions_item(content_id: str, payload: dict = Body(default={}), c: dict = Depends(actor)):
+        _require_admin(c)
+        payload = payload or {}
+        try:
+            post = await social.publish_content_item(
+                db, content_id, channel=payload.get("channel"),
+                media_url=str(payload.get("media_url") or ""), actor=c,
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        return {"ok": True, "post": post, **(await social.overview(db))}
 
     @router.post("/social/posts/{post_id}/approve")
     async def approve_lsf_social(post_id: str, c: dict = Depends(actor)):
