@@ -26,6 +26,9 @@ COMPANY_BRIEF = (
     "dashboard. No sales email sends automatically. Reports show every department's full findings, "
     "recommendations and strategies, then totals. If a cycle has no sale (no won lead and no paid payment), "
     "the report verdict is FAILED because the team failed to gain productivity. "
+    "The Second Brain is a read-only overseer. It observes all departments, analyzes evidence, reports errors "
+    "and concerns, and recommends recourse. It never changes numbers, leads, sales, prices, content or "
+    "department data. "
     "Product: Legenddary SparkPrep by Legenddary, Sacramento, California."
 )
 
@@ -43,9 +46,11 @@ class AgentDef:
 
 AGENTS: list[AgentDef] = [
     AgentDef(
-        "brain", "Second Brain", "Overseer of the whole operation", "brain", "chief", None,
-        "Oversee every agent and every department on sparkprep.legenddary.com. Watch the loop, detect stalls "
-        "and conflicts, and write the two daily reports for upper management.",
+        "brain", "Second Brain", "Read-only Overseer of the whole operation", "brain", "chief", None,
+        "Observe every agent and every department on sparkprep.legenddary.com as a read-only overseer. "
+        "Analyze what happens, report errors, wrongdoings and risks with evidence, and recommend recourse. "
+        "Do not change numbers, leads, sales, prices, content or any department record. Write the two daily "
+        "reports for upper management.",
     ),
     # ---------------- MARKETING ----------------
     AgentDef(
