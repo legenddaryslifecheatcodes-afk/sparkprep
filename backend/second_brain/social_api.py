@@ -2,15 +2,18 @@
 
 The Second Brain overseer is read-only here too: it may GET the social status, but any
 non-GET request with the brain agent key is refused and logged in the audit trail.
-The owner can publish any Promotions item to a channel with one click.
+The owner can connect Facebook and Instagram directly inside SparkPrep, save the Meta
+app settings, connect/disconnect the Meta account, and publish Promotions items with
+one click. OAuth callback routes use one-time state values instead of an admin token.
 """
 from __future__ import annotations
 
 import secrets
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
+from fastapi.responses import HTMLResponse
 
-from . import social, store
+from . import meta, social, store
 
 
 def build_social_router(db, get_current_user, is_admin_user) -> APIRouter:
@@ -44,48 +47,93 @@ def build_social_router(db, get_current_user, is_admin_user) -> APIRouter:
     def _can_read(c: dict) -> bool:
         return c.get("kind") == "admin" or c.get("id") == "brain" or c.get("team") in ("acquisitions", "promotions", "sales")
 
+    async def _overview(request: Request) -> dict:
+        data = await social.overview(db)
+        data["meta"] = await meta.public_status(db, request)
+        return data
+
     @router.get("/social")
-    async def social_overview(c: dict = Depends(actor)):
+    async def social_overview(request: Request, c: dict = Depends(actor)):
         if not _can_read(c):
             await store.audit(db, c, "read_social", "social", False, "department isolation")
             raise HTTPException(403, "LSF Social is for Promotions, Acquisitions, the Second Brain and upper management.")
-        return {"ok": True, **(await social.overview(db))}
+        return {"ok": True, **(await _overview(request))}
 
     @router.post("/social/settings")
-    async def social_settings(payload: dict = Body(default={}), c: dict = Depends(actor)):
+    async def social_settings(request: Request, payload: dict = Body(default={}), c: dict = Depends(actor)):
         _require_admin(c)
         try:
             await social.save_settings(db, payload or {}, actor=c)
         except ValueError as exc:
             raise HTTPException(400, str(exc))
-        return {"ok": True, **(await social.overview(db))}
+        return {"ok": True, **(await _overview(request))}
+
+    @router.post("/social/meta/config")
+    async def save_meta_config(request: Request, payload: dict = Body(default={}), c: dict = Depends(actor)):
+        _require_admin(c)
+        try:
+            await meta.save_config(db, payload or {}, actor=c)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        return {"ok": True, **(await _overview(request))}
+
+    @router.post("/social/meta/connect")
+    async def connect_meta(request: Request, c: dict = Depends(actor)):
+        _require_admin(c)
+        try:
+            url = await meta.start_oauth(db, c, request)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        await store.audit(db, c, "start_meta_connect", "meta", True, "Meta OAuth start")
+        return {"ok": True, "authorize_url": url, "redirect_uri": meta.redirect_uri_for_request(request)}
+
+    @router.post("/social/meta/disconnect")
+    async def disconnect_meta(request: Request, c: dict = Depends(actor)):
+        _require_admin(c)
+        removed = await meta.disconnect(db, c)
+        return {"ok": True, "disconnected": removed, **(await _overview(request))}
+
+    @router.get("/social/meta/callback", response_class=HTMLResponse)
+    async def meta_callback(request: Request, code: str = "", state: str = "", error: str = "",
+                            error_description: str = ""):
+        page = await meta.handle_callback(
+            db, code=code, state=state, error=error, error_description=error_description, request=request,
+        )
+        return HTMLResponse(page)
+
+    @router.post("/social/meta/choose", response_class=HTMLResponse)
+    async def choose_meta_page(request: Request):
+        form = await request.form()
+        page = await meta.choose_page(db, str(form.get("pick_id") or ""), str(form.get("page_id") or ""))
+        return HTMLResponse(page)
 
     @router.post("/social/approvals")
-    async def add_social_approval(payload: dict = Body(default={}), c: dict = Depends(actor)):
+    async def add_social_approval(request: Request, payload: dict = Body(default={}), c: dict = Depends(actor)):
         _require_admin(c)
         try:
             doc = await social.create_approval(db, payload or {}, actor=c)
         except ValueError as exc:
             raise HTTPException(400, str(exc))
-        return {"ok": True, "approval": doc, **(await social.overview(db))}
+        return {"ok": True, "approval": doc, **(await _overview(request))}
 
     @router.post("/social/approvals/{approval_id}/revoke")
-    async def revoke_social_approval(approval_id: str, c: dict = Depends(actor)):
+    async def revoke_social_approval(approval_id: str, request: Request, c: dict = Depends(actor)):
         _require_admin(c)
         doc = await social.revoke_approval(db, approval_id, actor=c)
         if not doc:
             raise HTTPException(404, "Meeting approval not found.")
-        return {"ok": True, "approval": doc, **(await social.overview(db))}
+        return {"ok": True, "approval": doc, **(await _overview(request))}
 
     @router.post("/social/publish")
-    async def publish_lsf_social(payload: dict = Body(default={}), c: dict = Depends(actor)):
+    async def publish_lsf_social(request: Request, payload: dict = Body(default={}), c: dict = Depends(actor)):
         _require_admin(c)
         payload = payload or {}
         res = await social.publish_ready(db, cycle_id=payload.get("cycle_id") or None, actor=c)
-        return {"ok": True, **res, **(await social.overview(db))}
+        return {"ok": True, **res, **(await _overview(request))}
 
     @router.post("/social/promotions/{content_id}/publish")
-    async def publish_lsf_promotions_item(content_id: str, payload: dict = Body(default={}), c: dict = Depends(actor)):
+    async def publish_lsf_promotions_item(content_id: str, request: Request, payload: dict = Body(default={}),
+                                          c: dict = Depends(actor)):
         _require_admin(c)
         payload = payload or {}
         try:
@@ -95,15 +143,15 @@ def build_social_router(db, get_current_user, is_admin_user) -> APIRouter:
             )
         except ValueError as exc:
             raise HTTPException(400, str(exc))
-        return {"ok": True, "post": post, **(await social.overview(db))}
+        return {"ok": True, "post": post, **(await _overview(request))}
 
     @router.post("/social/posts/{post_id}/approve")
-    async def approve_lsf_social(post_id: str, c: dict = Depends(actor)):
+    async def approve_lsf_social(post_id: str, request: Request, c: dict = Depends(actor)):
         _require_admin(c)
         try:
             post = await social.approve_post(db, post_id, actor=c)
         except ValueError as exc:
             raise HTTPException(400, str(exc))
-        return {"ok": True, "post": post, **(await social.overview(db))}
+        return {"ok": True, "post": post, **(await _overview(request))}
 
     return router
