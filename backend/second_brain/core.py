@@ -238,7 +238,7 @@ async def _build_context(db, cycle: dict) -> dict:
         "cycle": {"id": cycle["id"], "number": cycle.get("number")},
         "company": {"name": "Legenddary SparkPrep", "site": "https://sparkprep.legenddary.com",
                     "promo": "Free KDP & IngramSpark book check is free before December 31, 2026.",
-                    "insights": "Owner Site Insights links visitor trouble to server failure logs with internal server-generated request IDs and shows background job failures such as exports."},
+                    "insights": "Owner Site Insights links visitor trouble to server failure logs with internal server-generated request IDs and shows background job failures such as exports. Every real 5xx server error is saved to failure_log with its request ID. Users can reset a forgotten password by email (one-time 1-hour link via Resend); owner email settings are at /admin/email."},
         "metrics": await collect_metrics(db),
         "site_snapshot": await _latest_snapshot(db),
     }
@@ -452,4 +452,5 @@ def _team_digest(results: list[dict]) -> list[dict]:
             "recommendations": [{"title": x.get("title"), "detail": x.get("detail", "")[:400], "priority": x.get("priority")} for x in r.get("recs", [])[:6]],
         })
     return digest
+
 
