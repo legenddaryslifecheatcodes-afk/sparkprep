@@ -22,6 +22,10 @@ COMPANY_BRIEF = (
     "The marketing, promotions, sales, acquisitions and leads team is Legenddary Spark Force (the LSF Department). "
     "The Second Brain uses a free Groq model for Marketing and Promotions only; Sales, Acquisitions & Leads "
     "and the Second Brain use the rules engine or an opted-in private model. "
+    "Sales drafts human-reviewed outreach emails; the owner reviews, edits and sends them from the Second Brain "
+    "dashboard. No sales email sends automatically. Reports show every department's full findings, "
+    "recommendations and strategies, then totals. If a cycle has no sale (no won lead and no paid payment), "
+    "the report verdict is FAILED because the team failed to gain productivity. "
     "Product: Legenddary SparkPrep by Legenddary, Sacramento, California."
 )
 
