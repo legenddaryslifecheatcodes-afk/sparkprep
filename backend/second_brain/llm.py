@@ -153,10 +153,19 @@ def _validate_output(data: dict, schema_hint: str) -> dict:
     if content is not None:
         if not isinstance(content, list):
             raise ValueError("public_content must be a list")
+        fabrications = re.compile(
+            r"\b\d+(?:\.\d+)?\s*%|\b(?:thousands|millions)\s+of\b"
+            r"|\bhelped\s+(?:over\s+)?[\d,]+\b"
+            r"|\b[\d,]+\+?\s+(?:authors|writers|books|readers|customers|users)\b",
+            re.I,
+        )
         for item in content:
             if not isinstance(item, dict) or not str(item.get("channel") or "").strip() \
                     or not str(item.get("body") or "").strip():
                 raise ValueError("each public_content item needs a channel and body")
+            public_text = " ".join(str(item.get(k) or "") for k in ("title", "hook", "body", "cta"))
+            if fabrications.search(public_text):
+                raise ValueError("public_content must not invent statistics or customer counts")
     if '"public_content"' in hint and '"strategy"' not in hint and not content:
         raise ValueError("public_content must include at least one ready-to-publish item")
     return data
