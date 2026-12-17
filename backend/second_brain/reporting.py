@@ -149,9 +149,11 @@ async def build_report_data(db, cycle_id: str, metrics: dict | None = None) -> d
                      for k in ("published", "failed", "needs_approval", "ready", "not_connected", "held", "queued")}
     social_configured = False
     try:
+        from . import meta as _meta
         from .social import get_settings as _social_settings, public_settings as _social_public
         _ss = await _social_settings(db)
-        social_configured = bool(_social_public(_ss).get("configured"))
+        _ms = await _meta.public_status(db)
+        social_configured = bool(_social_public(_ss, _ms).get("configured"))
     except Exception:
         social_configured = False
 
@@ -414,7 +416,7 @@ def build_overseer_view(data: dict) -> dict:
         recourse.append(f"Leads: classify the {lead_totals['unclassified']} unclassified lead(s) and place hot leads in the Lead Vault.")
     if int(totals.get("public_content") or 0) and not social_published:
         if not social.get("configured"):
-            recourse.append("Owner: connect the LSF social channels once in LSF Social settings with the publishing webhook. After that, brand-safe and meeting-approved posts publish without per-post sign-off.")
+            recourse.append("Owner: connect the LSF social channels once in LSF Social settings. Connect the Facebook Page and Instagram Business account directly, or use a publishing webhook for other channels. After that, brand-safe and meeting-approved posts publish without per-post sign-off.")
         elif social_needs:
             recourse.append(f"Owner/Promotions: add a meeting approval for the {social_needs} post(s) that need approval, or approve them in LSF Social.")
         elif social_ready:
