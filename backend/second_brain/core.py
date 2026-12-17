@@ -271,7 +271,8 @@ async def _build_context(db, cycle: dict) -> dict:
                     "insights": "Owner Site Insights links visitor trouble to server failure logs with internal server-generated request IDs and shows background job failures such as exports. Every real 5xx server error is saved to failure_log with its request ID. Users can reset a forgotten password by email (one-time 1-hour link via Resend); owner email settings are at /admin/email.",
                     "model": "Free Groq model for Marketing and Promotions only; Sales, Acquisitions & Leads and the Second Brain use the rules engine or an opted-in private model.",
                     "promotion_channels": "Facebook, Instagram, TikTok, X, YouTube, LinkedIn, and author/publisher forums. Promotions must output ready-to-publish posts, video scripts with shot lists, poster copy and layout briefs, forum posts and engagement replies.",
-                    "sales_outreach": "Sales drafts one human-reviewed email for each active sales lead. The owner reviews, edits and clicks Send in the Second Brain dashboard. No email is sent automatically. Reports list every department's full work, then totals. If a cycle has no sale (no won lead and no paid payment), the report verdict is FAILED: the team failed to gain productivity."},
+                    "sales_outreach": "Sales drafts one human-reviewed email for each active sales lead. The owner reviews, edits and clicks Send in the Second Brain dashboard. No email is sent automatically. Reports list every department's full work, then totals. If a cycle has no sale (no won lead and no paid payment), the report verdict is FAILED: the team failed to gain productivity.",
+                    "lsf_social": "Legenddary Spark Force (the LSF Department) has its own social media channels. Promotions posts LSF messages there without per-post owner sign-off when the post passes the SparkPrep brand policy or matches a campaign approved in a meeting. The owner connects the LSF social channels once with a publishing webhook. Sales emails remain human-reviewed: the owner clicks Send for each sales email."},
         "metrics": await collect_metrics(db),
         "site_snapshot": await _latest_snapshot(db),
     }
@@ -285,6 +286,8 @@ def _system_prompt(agent) -> str:
         extra = (
             "- Put ready-to-publish public work in the public_content field when the task asks for it.\n"
             "- Never include private lead names, emails or phone numbers in public content.\n"
+            "- LSF owns its social channels. Brand-safe posts publish without per-post sign-off. Use only approved SparkPrep/Legenddary links, claims and prices.\n"
+            "- Posts that match an active meeting approval can publish too. Never invent facts, prices, links or statistics.\n"
         )
     return (
         f"You are {agent.name}, the {agent.title} on the {agent.team.upper()} team of the Legenddary SparkPrep AI Second Brain.\n\n"
@@ -569,5 +572,3 @@ def _team_digest(results: list[dict]) -> list[dict]:
                                for c in r.get("public_content", [])[:8]],
         })
     return digest
-
-
