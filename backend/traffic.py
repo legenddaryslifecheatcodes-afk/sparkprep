@@ -222,6 +222,10 @@ def build_router(*, db, require_admin, client_ip, admin_email=None) -> APIRouter
                 docs.append(doc)
         return await summarize(db, docs, day_list, now)
 
+    import password_reset
+    router.include_router(password_reset.build_router(db=db, require_admin=require_admin))
+    password_reset.hook_server_errors(db)
+
     return router
 
 

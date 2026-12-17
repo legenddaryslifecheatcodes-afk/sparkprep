@@ -16,7 +16,9 @@ COMPANY_BRIEF = (
     "problems and exports print-ready files. It offers a free KDP & IngramSpark book check (email only, no account; "
     "free before December 31, 2026), free tools (spine width calculator, cover dimensions, trim sizes, DPI checker), "
     "guides and feature pages. Owner Site Insights links visitor trouble to server failure logs with internal "
-    "server-generated request IDs and shows background job failures such as exports. "
+    "server-generated request IDs and shows background job failures such as exports. Every real 5xx server "
+    "error is saved to the failure log with its request ID. Users can reset a forgotten password by email "
+    "(one-time link, 1 hour, Resend free plan); the owner saves the mail key and sender at /admin/email. "
     "Product: Legenddary SparkPrep by Legenddary, Sacramento, California."
 )
 
