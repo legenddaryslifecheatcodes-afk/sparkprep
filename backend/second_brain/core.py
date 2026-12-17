@@ -238,7 +238,8 @@ async def _build_context(db, cycle: dict) -> dict:
         "cycle": {"id": cycle["id"], "number": cycle.get("number")},
         "company": {"name": "Legenddary SparkPrep", "site": "https://sparkprep.legenddary.com",
                     "promo": "Free KDP & IngramSpark book check is free before December 31, 2026.",
-                    "insights": "Owner Site Insights links visitor trouble to server failure logs with internal server-generated request IDs and shows background job failures such as exports. Every real 5xx server error is saved to failure_log with its request ID. Users can reset a forgotten password by email (one-time 1-hour link via Resend); owner email settings are at /admin/email."},
+                    "insights": "Owner Site Insights links visitor trouble to server failure logs with internal server-generated request IDs and shows background job failures such as exports. Every real 5xx server error is saved to failure_log with its request ID. Users can reset a forgotten password by email (one-time 1-hour link via Resend); owner email settings are at /admin/email.",
+                    "model": "Free Groq model for Marketing and Promotions only; Sales, Acquisitions & Leads and the Second Brain use the rules engine or an opted-in private model."},
         "metrics": await collect_metrics(db),
         "site_snapshot": await _latest_snapshot(db),
     }
@@ -268,20 +269,36 @@ def _compact(obj, limit: int = 14000) -> str:
 
 
 async def _think(db, cycle_id: str, stage: str, agent, ctx: dict, task_text: str, schema_hint: str, fallback) -> dict:
-    """Run one agent: Claude when configured, else the rules engine. Task row is recorded either way."""
+    """Run one agent: free Groq for Marketing/Promotions, opt-in Claude for other positions, else rules. Task row is recorded either way."""
     task_id = new_id()
     await db.sb_tasks.insert_one({
         "id": task_id, "cycle_id": cycle_id, "agent_id": agent.id, "agent_name": agent.name, "team": agent.team,
         "stage": stage, "status": "running", "engine": None, "summary": "", "error": None,
         "started_at": now_iso(), "finished_at": None,
     })
-    engine, out, err = "rules", None, None
-    if llm.llm_configured():
+    engine, out, err, model = "rules", None, None, None
+    if llm.free_model_for(agent):
+        try:
+            user = f"TASK: {task_text}\n\nCONTEXT (JSON):\n{_compact(ctx)}\n\nReturn ONLY one JSON object with this shape:\n{schema_hint}"
+            route = await llm.complete_groq(agent_id=getattr(agent, "id", "agent"), system=_system_prompt(agent),
+                                            user=user, schema_hint=schema_hint)
+            if route.get("ok") and isinstance(route.get("out"), dict):
+                out = route["out"]
+                engine = route.get("engine") or "groq"
+                model = route.get("model")
+            else:
+                err = str(route.get("error") or "Groq call failed")[:300]
+                logger.warning("second_brain agent %s Groq call failed: %s", agent.id, err)
+        except Exception as exc:
+            err = str(exc)[:300]
+            logger.warning("second_brain agent %s model call failed: %s", agent.id, err)
+    elif llm.llm_configured() and not (llm.groq_configured() and not llm.claude_configured()):
         try:
             user = f"TASK: {task_text}\n\nCONTEXT (JSON):\n{_compact(ctx)}\n\nReturn ONLY one JSON object with this shape:\n{schema_hint}"
             out = await llm.complete_json(_system_prompt(agent), user)
             if isinstance(out, dict):
                 engine = "claude"
+                model = llm.model_name()
         except Exception as exc:
             err = str(exc)[:300]
             logger.warning("second_brain agent %s model call failed: %s", agent.id, err)
@@ -293,7 +310,7 @@ async def _think(db, cycle_id: str, stage: str, agent, ctx: dict, task_text: str
         except Exception as exc:
             out = {"findings": [{"title": "Agent fallback error", "detail": str(exc)[:300]}], "recommendations": [], "notes": ""}
             err = err or str(exc)[:300]
-    return {"task_id": task_id, "cycle_id": cycle_id, "agent": agent, "engine": engine, "out": out, "error": err}
+    return {"task_id": task_id, "cycle_id": cycle_id, "agent": agent, "engine": engine, "out": out, "error": err, "model": model}
 
 
 def _strategy_from(agent, recs: list[dict]) -> str:
@@ -388,9 +405,10 @@ async def _finalize(db, res: dict, allow_strategy: bool = False, handoff_to: str
     if handoff:
         bits.append(f"handoff to {handoff_to}")
     summary = str(out.get("notes") or ", ".join(bits))[:200]
-    await db.sb_tasks.update_one({"id": res["task_id"]}, {
-        "$set": {"status": "done", "engine": res["engine"], "summary": summary, "error": res["error"], "finished_at": now_iso()},
-    })
+    fields = {"status": "done", "engine": res["engine"], "summary": summary, "error": res["error"], "finished_at": now_iso()}
+    if res.get("model"):
+        fields["model"] = res["model"]
+    await db.sb_tasks.update_one({"id": res["task_id"]}, {"$set": fields})
     res.update({"findings": findings, "recs": recs, "strategy": strategy, "handoff": handoff})
     return res
 
