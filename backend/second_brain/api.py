@@ -84,6 +84,8 @@ def build_router(db, get_current_user, is_admin_user) -> APIRouter:
         reports = sorted(await store.all_docs(db, "sb_reports"), key=lambda x: x.get("created_at") or "", reverse=True)
         visible_agents = [a for a in agents if _sees_team(c, a.get("team")) or a.get("id") == "brain"]
         visible_tasks = [t for t in tasks if _sees_team(c, t.get("team")) or t.get("agent_id") == "brain" or c.get("kind") == "admin"]
+        public_content = sorted(await store.all_docs(db, "sb_public_content"), key=lambda x: x.get("created_at") or "", reverse=True)
+        can_see_content = _privileged(c) or c.get("team") in ("promotions", "sales")
         vault_ok = can_view_vault(c)
         return {
             "ok": True,
@@ -92,6 +94,8 @@ def build_router(db, get_current_user, is_admin_user) -> APIRouter:
             "running": orchestrator.is_running(),
             "scheduler_running": orchestrator.scheduler_running(),
             "llm_configured": llm.llm_configured(),
+            "llm_provider": llm.active_provider(),
+            "latest_public_content": public_content[:40] if can_see_content else [],
             "metrics": metrics,
             "agents": [{"id": a.get("id"), "name": a.get("name"), "title": a.get("title"), "team": a.get("team"),
                         "level": a.get("level"), "reports_to": a.get("reports_to"), "status": a.get("status")}
@@ -169,6 +173,19 @@ def build_router(db, get_current_user, is_admin_user) -> APIRouter:
         rows = [r for r in rows if (scope is None or r.get("team") == scope) and (cycle_id is None or r.get("cycle_id") == cycle_id)]
         rows.sort(key=lambda r: r.get("created_at") or "", reverse=True)
         return {"ok": True, "strategies": rows[:max(1, min(200, limit))]}
+
+    @router.get("/public-content")
+    async def list_public_content(cycle_id: str | None = None, channel: str | None = None, limit: int = 100, c: dict = Depends(actor)):
+        if not (_privileged(c) or c.get("team") in ("promotions", "sales")):
+            await store.audit(db, c, "read_public_content", "public_content", False, "department isolation")
+            raise HTTPException(403, "Public content is for Promotions, Sales, Acquisitions and upper management.")
+        rows = await store.all_docs(db, "sb_public_content")
+        if cycle_id:
+            rows = [r for r in rows if r.get("cycle_id") == cycle_id]
+        if channel:
+            rows = [r for r in rows if r.get("channel") == channel.strip().lower()]
+        rows.sort(key=lambda r: r.get("created_at") or "", reverse=True)
+        return {"ok": True, "public_content": rows[:max(1, min(500, limit))]}
 
     @router.get("/reports")
     async def list_reports(kind: str | None = None, limit: int = 20, c: dict = Depends(actor)):

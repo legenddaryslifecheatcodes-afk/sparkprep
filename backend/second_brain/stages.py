@@ -10,9 +10,10 @@ from datetime import datetime, timedelta, timezone
 
 from . import store
 from .core import (
-    ANALYSIS_SCHEMA, BRAIN_SCHEMA, LEAD_SCHEMA, MANAGER_SCHEMA, REPORT_SCHEMA,
+    ANALYSIS_SCHEMA, BRAIN_SCHEMA, LEAD_SCHEMA, MANAGER_SCHEMA, PROMO_MANAGER_SCHEMA, PROMO_SCHEMA, REPORT_SCHEMA,
     _finalize, _inbound, _mask, _simple_task, _team_digest, _team_outputs, _think,
 )
+from .promo_content import PROMO_CHECK_LINK
 from .rules import _rule_output, _rule_report
 from .leads import COLD, HOT, NURTURE, UNCLASSIFIED, WARM, rule_score, vault_threshold
 from .org import BUCKETS, CRM_STAGES, TEAMS, get_agent
@@ -47,17 +48,42 @@ async def _stage_promotions(db, cycle: dict, ctx: dict) -> dict:
     inbound = await _inbound(db, "promotions", cid)
     base = {**ctx, "inbound": inbound}
     results = []
-    task = ("Review the Marketing package, then create your OWN independent promotion plan for SparkPrep. "
-            "Do not simply repeat marketing recommendations. Give concrete campaigns, offers and channels.")
+    tasks = {
+        "prm-1": (
+            "Review the Marketing package, then create your OWN promotion plan for SparkPrep. Do not simply repeat "
+            "marketing recommendations. Produce READY-TO-PUBLISH public work in public_content: a 7-day promotion "
+            "calendar plus a TikTok video script with shot list, a YouTube Shorts script with shot list, and a poster "
+            "with full copy and a layout brief. Use the free KDP & IngramSpark book check before Dec 31, 2026 and "
+            f"the link {PROMO_CHECK_LINK}."
+        ),
+        "prm-2": (
+            "Review the Marketing package, then create your OWN offer campaign for SparkPrep. Write READY-TO-PUBLISH "
+            "public posts in public_content for Facebook, Instagram, X and LinkedIn. Each item needs full post text, a "
+            "hook, hashtags, a CTA and a short engagement instruction. Promote the free KDP & IngramSpark book check "
+            f"before Dec 31, 2026 with the link {PROMO_CHECK_LINK}."
+        ),
+        "prm-3": (
+            "Review the Marketing package, then create your OWN community and outreach plan for SparkPrep. Write "
+            "READY-TO-PUBLISH public work in public_content: helpful author/publisher forum posts (no spam, follow "
+            "community rules) and engagement reply scripts for Facebook, Instagram, TikTok, X, YouTube and LinkedIn. "
+            "Expand SparkPrep reach and visibility where self-published authors gather. Never include private lead data. "
+            f"Use the link {PROMO_CHECK_LINK} only where it fits."
+        ),
+    }
     for aid in ("prm-1", "prm-2", "prm-3"):
         agent = get_agent(aid)
-        res = await _think(db, cid, "promotions", agent, base, task, ANALYSIS_SCHEMA, lambda a=agent: _rule_output(a, base))
+        res = await _think(db, cid, "promotions", agent, base, tasks[aid], PROMO_SCHEMA,
+                           lambda a=agent: _rule_output(a, base))
         results.append(await _finalize(db, res))
     mgr = get_agent("prm-mgr")
     mctx = {**base, "teammate_outputs": _team_digest(results)}
     res = await _think(db, cid, "promotions", mgr, mctx,
-                       "Form your OWN independent promotion strategy (in 'strategy'). Do not copy marketing. Then hand your strategies to Sales.",
-                       MANAGER_SCHEMA, lambda: _rule_output(mgr, mctx))
+                       "Review your team's public_content. Fill every missing channel so Facebook, Instagram, TikTok, X, "
+                       "YouTube, LinkedIn and author/publisher forums each have at least one ready-to-publish item "
+                       "(post, video script, poster, forum post or engagement reply). Form your OWN independent promotion "
+                       "strategy in 'strategy'. Internal plans alone are not enough. Hand the complete public content "
+                       "package to Sales.",
+                       PROMO_MANAGER_SCHEMA, lambda: _rule_output(mgr, mctx))
     results.append(await _finalize(db, res, allow_strategy=True, handoff_to="sales"))
     return {"results": results}
 
@@ -403,4 +429,3 @@ async def _stage_brain(db, cycle: dict, ctx: dict) -> dict:
         "period_start": today_str(), "period_end": today_str(), "engine": res["engine"],
     })
     return {"results": [res], "report": report_doc}
-
