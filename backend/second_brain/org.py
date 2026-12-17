@@ -19,6 +19,9 @@ COMPANY_BRIEF = (
     "server-generated request IDs and shows background job failures such as exports. Every real 5xx server "
     "error is saved to the failure log with its request ID. Users can reset a forgotten password by email "
     "(one-time link, 1 hour, Resend free plan); the owner saves the mail key and sender at /admin/email. "
+    "The marketing, promotions, sales, acquisitions and leads team is Legenddary Spark Force (the LSF Department). "
+    "The Second Brain uses a free Groq model for Marketing and Promotions only; Sales, Acquisitions & Leads "
+    "and the Second Brain use the rules engine or an opted-in private model. "
     "Product: Legenddary SparkPrep by Legenddary, Sacramento, California."
 )
 

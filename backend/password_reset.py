@@ -15,6 +15,7 @@ import re
 import secrets
 import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Optional
 
 import httpx
@@ -25,6 +26,7 @@ from failure_log import log_failure
 
 RESET_LINK_MINUTES = 60
 EMAIL_SETTINGS_ID = "email_service"
+MODEL_KEY_FILE = "groq_api_key.txt"
 DEFAULT_EMAIL_FROM = "SparkPrep <support@legenddary.com>"
 _RESET_ASKS: dict = {}          # email -> last time a link was sent (memory only; stops double clicks)
 GUEST_EMAIL_DOMAIN = "guest.sparkprep.invalid"
@@ -50,6 +52,18 @@ class ResetPasswordIn(BaseModel):
 class EmailSettingsIn(BaseModel):
     resend_api_key: Optional[str] = None
     from_email: Optional[str] = None
+
+
+def _model_key_path() -> Path:
+    return Path(os.environ.get("DATA_DIR") or "/var/data") / MODEL_KEY_FILE
+
+
+def _saved_model_key() -> str:
+    try:
+        p = _model_key_path()
+        return p.read_text(encoding="utf-8").strip() if p.exists() else ""
+    except Exception:
+        return ""
 
 
 async def _email_config(db) -> tuple:
@@ -283,5 +297,39 @@ def build_router(*, db, require_admin) -> APIRouter:
         else:
             await db.settings.insert_one({"_id": EMAIL_SETTINGS_ID, **updates})
         return await get_email_settings(admin)
+
+    @router.get("/admin/model-settings")
+    async def get_model_settings(_: dict = Depends(require_admin)):
+        saved = bool(_saved_model_key())
+        env_key = bool((os.environ.get("GROQ_API_KEY") or "").strip())
+        return {"configured": bool(saved or env_key),
+                "source": "saved" if saved else ("environment" if env_key else "none"),
+                "provider": "groq" if (saved or env_key) else "none",
+                "free_positions": "Marketing and Promotions only"}
+
+    @router.post("/admin/model-settings")
+    async def save_model_settings(payload: dict, admin: dict = Depends(require_admin)):
+        payload = payload or {}
+        key = str(payload.get("groq_api_key") or "").strip()
+        if key and not key.startswith("gsk_"):
+            raise HTTPException(400, "That does not look like a Groq key. It starts with gsk_.")
+        p = _model_key_path()
+        old_saved = _saved_model_key()
+        if key:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(key + "\n", encoding="utf-8")
+            try:
+                os.chmod(p, 0o600)
+            except Exception:
+                pass
+            os.environ["GROQ_API_KEY"] = key
+        else:
+            try:
+                p.unlink()
+            except FileNotFoundError:
+                pass
+            if old_saved and os.environ.get("GROQ_API_KEY") == old_saved:
+                os.environ.pop("GROQ_API_KEY", None)
+        return await get_model_settings(admin)
 
     return router
