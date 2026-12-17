@@ -1,0 +1,95 @@
+"""Owner routes for the LSF social media presence, mounted under /api/second-brain/social.
+
+The Second Brain overseer is read-only here too: it may GET the social status, but any
+non-GET request with the brain agent key is refused and logged in the audit trail.
+"""
+from __future__ import annotations
+
+import secrets
+
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
+
+from . import social, store
+
+
+def build_social_router(db, get_current_user, is_admin_user) -> APIRouter:
+    router = APIRouter(tags=["lsf-social"])
+
+    async def actor(request: Request) -> dict:
+        key = request.headers.get("x-agent-key") or ""
+        if key:
+            for a in await store.all_docs(db, "sb_agents"):
+                if secrets.compare_digest(str(a.get("api_key") or ""), key):
+                    c = {"kind": "agent", "id": a["id"], "team": a["team"], "level": a["level"], "name": a.get("name")}
+                    if a.get("id") == "brain" and request.method.upper() not in ("GET", "HEAD", "OPTIONS"):
+                        await store.audit(db, c, "brain_write_blocked", request.url.path, False,
+                                          "Second Brain is a read-only observer")
+                        raise HTTPException(403, "Second Brain is a read-only observer. It cannot change numbers or records.")
+                    return c
+            raise HTTPException(401, "Invalid agent key")
+        try:
+            user = await get_current_user(request)
+        except HTTPException:
+            raise HTTPException(401, "Admin login or X-Agent-Key header required")
+        if not is_admin_user(user):
+            raise HTTPException(403, "Admin only")
+        return {"kind": "admin", "id": "admin", "team": None, "level": "owner",
+                "name": "Upper management", "email": user.get("email")}
+
+    def _require_admin(c: dict) -> None:
+        if c.get("kind") != "admin":
+            raise HTTPException(403, "Upper management only")
+
+    def _can_read(c: dict) -> bool:
+        return c.get("kind") == "admin" or c.get("id") == "brain" or c.get("team") in ("acquisitions", "promotions", "sales")
+
+    @router.get("/social")
+    async def social_overview(c: dict = Depends(actor)):
+        if not _can_read(c):
+            await store.audit(db, c, "read_social", "social", False, "department isolation")
+            raise HTTPException(403, "LSF Social is for Promotions, Acquisitions, the Second Brain and upper management.")
+        return {"ok": True, **(await social.overview(db))}
+
+    @router.post("/social/settings")
+    async def social_settings(payload: dict = Body(default={}), c: dict = Depends(actor)):
+        _require_admin(c)
+        try:
+            await social.save_settings(db, payload or {}, actor=c)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        return {"ok": True, **(await social.overview(db))}
+
+    @router.post("/social/approvals")
+    async def add_social_approval(payload: dict = Body(default={}), c: dict = Depends(actor)):
+        _require_admin(c)
+        try:
+            doc = await social.create_approval(db, payload or {}, actor=c)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        return {"ok": True, "approval": doc, **(await social.overview(db))}
+
+    @router.post("/social/approvals/{approval_id}/revoke")
+    async def revoke_social_approval(approval_id: str, c: dict = Depends(actor)):
+        _require_admin(c)
+        doc = await social.revoke_approval(db, approval_id, actor=c)
+        if not doc:
+            raise HTTPException(404, "Meeting approval not found.")
+        return {"ok": True, "approval": doc, **(await social.overview(db))}
+
+    @router.post("/social/publish")
+    async def publish_lsf_social(payload: dict = Body(default={}), c: dict = Depends(actor)):
+        _require_admin(c)
+        payload = payload or {}
+        res = await social.publish_ready(db, cycle_id=payload.get("cycle_id") or None, actor=c)
+        return {"ok": True, **res, **(await social.overview(db))}
+
+    @router.post("/social/posts/{post_id}/approve")
+    async def approve_lsf_social(post_id: str, c: dict = Depends(actor)):
+        _require_admin(c)
+        try:
+            post = await social.approve_post(db, post_id, actor=c)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        return {"ok": True, "post": post, **(await social.overview(db))}
+
+    return router
