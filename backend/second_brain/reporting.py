@@ -149,8 +149,9 @@ async def build_report_data(db, cycle_id: str, metrics: dict | None = None) -> d
                      for k in ("published", "failed", "needs_approval", "ready", "not_connected", "held", "queued")}
     social_configured = False
     try:
-        from .social import get_settings as _social_settings
-        social_configured = bool((await _social_settings(db)).get("webhook_url"))
+        from .social import get_settings as _social_settings, public_settings as _social_public
+        _ss = await _social_settings(db)
+        social_configured = bool(_social_public(_ss).get("configured"))
     except Exception:
         social_configured = False
 
