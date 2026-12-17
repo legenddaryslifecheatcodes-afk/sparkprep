@@ -69,7 +69,7 @@ DASHBOARD_HTML = r"""<!doctype html>
   .outreach-item textarea { resize:vertical; }
   .socialbox { border:1px solid var(--line); border-radius:8px; padding:10px 12px; background:#0f1629; margin:8px 0; }
   .socialbox h4 { margin:0 0 6px; font-size:14px; color:var(--gold); }
-  .socialbox input[type=text], .socialbox input[type=password], .socialbox input[type=date], .socialbox input[type=number], .socialbox textarea { width:100%; background:#0f1629; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:8px; font:inherit; margin:4px 0 8px; }
+  .socialbox input[type=text], .socialbox input[type=password], .socialbox input[type=date], .socialbox input[type=number], .socialbox textarea, .socialbox select { width:100%; background:#0f1629; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:8px; font:inherit; margin:4px 0 8px; }
   .socialbox label { display:block; font-weight:600; font-size:12px; }
   .socialbox .row { display:flex; gap:12px; flex-wrap:wrap; align-items:center; }
   .socialbox .row > label { display:flex; gap:6px; align-items:center; font-weight:600; }
@@ -167,11 +167,14 @@ DASHBOARD_HTML = r"""<!doctype html>
           <label><input type="checkbox" id="socialEnabled"> LSF social posting on</label>
           <label><input type="checkbox" id="socialAuto"> Auto-post brand-safe and meeting-approved content</label>
         </div>
-        <label for="socialWebhook">Publishing webhook URL</label>
-        <input id="socialWebhook" type="text" placeholder="https://... (your social publishing tool webhook)">
-        <div class="hint muted small">Connect the LSF social accounts once with your social publishing tool webhook. After that, LSF posts without per-post sign-off. The bearer token is never shown again.</div>
-        <label for="socialToken">Webhook bearer token (optional; leave blank to keep the saved token)</label>
-        <input id="socialToken" type="password" autocomplete="new-password" placeholder="Bearer token">
+        <label for="socialWebhook">Webhook address from your posting tool</label>
+        <input id="socialWebhook" type="text" placeholder="https://... (copy this from your posting tool)">
+        <div class="hint muted small"><b>Where does this come from?</b> A social posting tool gives you this address after you connect your LSF accounts there. For example: Postiz, Ayrshare, or a Make/Zapier webhook. SparkPrep cannot create this address for you.</div>
+        <label for="socialToken">Tool password or token (optional — only if your posting tool shows one)</label>
+        <input id="socialToken" type="password" autocomplete="new-password" placeholder="Paste only if your tool gives you a token">
+        <div class="hint muted small"><b>Where does this come from?</b> Some posting tools give a password or "API token" together with the webhook. Paste it here. If your tool shows no token, leave this box empty. You do not make this token in SparkPrep. The saved token is hidden after you save.</div>
+        <div class="hint muted small">Optional: give one channel its own webhook if a separate tool posts to that channel. Each channel webhook comes from that tool. Leave a channel blank to use the shared webhook above. Connect each account once in your posting tool. Instagram, TikTok and YouTube need an image or video URL for each post.</div>
+        <div id="socialChannelFields"></div>
         <div class="row">
           <label>Max posts per cycle <input id="socialMaxCycle" type="number" min="1" max="10" style="width:80px"></label>
           <label>Max posts per day <input id="socialMaxDay" type="number" min="1" max="50" style="width:80px"></label>
@@ -195,6 +198,8 @@ DASHBOARD_HTML = r"""<!doctype html>
         <div id="socialApprovals"></div>
       </div>
     </details>
+    <div id="socialPromotions"></div>
+    <h3 style="font-size:14px;margin:14px 0 6px">Social post log</h3>
     <div id="socialPosts"></div>
   </section>
 
@@ -445,6 +450,57 @@ async function loadVaultAndLeads(d) {
 
 let socialState = null;
 
+function promoPostFor(item, channel) {
+  return (item.posts || {})[channel] || null;
+}
+
+function refreshPromoButton(itemId) {
+  const item = ((socialState || {}).promotions || []).find(x => x.id === itemId);
+  if (!item) return;
+  const sel = document.querySelector('select[data-promo-channel="' + itemId + '"]');
+  const btn = document.querySelector('button[data-promo-publish="' + itemId + '"]');
+  const media = document.querySelector('input[data-promo-media="' + itemId + '"]');
+  if (!sel || !btn) return;
+  const ch = sel.value;
+  const post = promoPostFor(item, ch);
+  btn.disabled = !!(post && post.status === 'published');
+  btn.textContent = post && post.status === 'published' ? 'Published to ' + ch : (item.approved ? 'Publish to ' + ch : 'Approve & publish to ' + ch);
+  if (media && post && post.media_url) media.value = post.media_url;
+}
+
+function renderPromotions(d) {
+  const el = document.getElementById('socialPromotions');
+  const items = d.promotions || [];
+  const channels = d.channels || (d.settings || {}).channels || [];
+  if (!items.length) { el.innerHTML = '<div class="muted small">No Promotions items in the latest cycle yet.</div>'; return; }
+  el.innerHTML = '<h3 style="font-size:14px;margin:14px 0 6px">Promotions items - publish approved work</h3>' +
+    '<div class="muted small" style="margin-bottom:8px">Brand-approved or meeting-approved items need no extra sign-off. Other items say <b>Approve &amp; publish</b>; that click is your approval. Instagram, TikTok and YouTube need an image or video URL.</div>' +
+    items.map(it => {
+      const defChannel = it.channel === 'multi-channel' ? 'facebook' : (it.channel || 'facebook');
+      const postRows = Object.keys(it.posts || {}).map(ch => {
+        const p = it.posts[ch];
+        return socialStatusPill(p.status) + ' ' + pill(ch) + (p.error ? ' <span class="small">' + esc(p.error) + '</span>' : '') + (p.permalink ? ' <a href="' + esc(p.permalink) + '" target="_blank" rel="noopener">Open</a>' : '');
+      }).join(' ');
+      const selectedPost = (it.posts || {})[defChannel] || null;
+      const btnDisabled = selectedPost && selectedPost.status === 'published';
+      const btnLabel = selectedPost && selectedPost.status === 'published' ? 'Published to ' + defChannel : (it.approved ? 'Publish to ' + defChannel : 'Approve & publish to ' + defChannel);
+      const opts = channels.map(ch => '<option value="' + esc(ch.key) + '"' + (ch.key === defChannel ? ' selected' : '') + '>' + esc(ch.label) + (ch.needs_media ? ' (needs image/video URL)' : '') + (ch.connected ? ' - connected' : ' - not connected') + '</option>').join('');
+      return '<details class="socialbox" data-promo-id="' + esc(it.id) + '"><summary>' +
+        pill(it.channel === 'multi-channel' ? 'multi-channel' : (it.channel || '')) + ' ' + pill(it.format || 'post') + ' <b>' + esc(it.title || '') + '</b> ' +
+        (it.approved ? pill(it.approved_by === 'meeting_approval' ? 'meeting approved' : 'brand approved', 'ok') : pill('needs approval', 'pending')) +
+        (postRows ? ' ' + postRows : '') + '</summary>' +
+        '<div class="small muted">' + esc(it.approval_reason || '') + '</div>' +
+        '<div class="small" style="white-space:pre-wrap;margin:8px 0">' + esc((it.body || '').slice(0, 1200)) + '</div>' +
+        (it.asset ? '<div class="small"><b>Visual / shot list:</b> ' + esc(it.asset) + '</div>' : '') +
+        '<div class="row" style="margin-top:8px">' +
+        '<div style="flex:1;min-width:190px"><label>Channel</label><select data-promo-channel="' + esc(it.id) + '">' + opts + '</select></div>' +
+        '<div style="flex:2;min-width:220px"><label>Media URL (image or video link)</label><input type="text" data-promo-media="' + esc(it.id) + '" value="' + esc((selectedPost && selectedPost.media_url) || '') + '" placeholder="https://... (needed for Instagram, TikTok, YouTube)"></div>' +
+        '</div>' +
+        '<div class="seoactions"><button type="button" data-promo-publish="' + esc(it.id) + '"' + (btnDisabled ? ' disabled' : '') + '>' + esc(btnLabel) + '</button></div>' +
+        '<div class="muted small" data-promo-status="' + esc(it.id) + '"></div></details>';
+    }).join('');
+}
+
 function socialStatusPill(status) {
   const map = {published:'ok', failed:'fail', needs_approval:'pending', ready:'pending', not_connected:'pending', held:'pending', queued:'pending'};
   return pill(String(status || '').replace(/_/g, ' '), map[status] || '');
@@ -453,11 +509,14 @@ function socialStatusPill(status) {
 function renderSocial(d) {
   socialState = d;
   const s = d.settings || {}, c = d.counts || {};
+  const channels = d.channels || s.channels || [];
+  const connectedCount = channels.filter(ch => ch.connected).length;
   document.getElementById('socialSummary').innerHTML =
     pill(s.configured ? 'Publisher connected' : 'Publisher not connected', s.configured ? 'ok' : 'pending') + ' ' +
     pill(s.auto_post ? 'Auto-post on' : 'Auto-post off', s.auto_post ? 'ok' : 'pending') + ' ' +
     pill(s.enabled ? 'LSF social on' : 'LSF social paused', s.enabled ? 'ok' : 'pending') + ' ' +
-    '<span class="muted small">' + esc(d.active_approvals || 0) + ' active meeting approval(s) &middot; ' +
+    '<span class="muted small">' + esc(connectedCount) + '/' + esc(channels.length || 7) + ' channels connected &middot; ' +
+    esc(d.active_approvals || 0) + ' active meeting approval(s) &middot; ' +
     esc(c.published || 0) + ' published, ' + esc(c.needs_approval || 0) + ' need approval, ' +
     esc(c.ready || 0) + ' ready, ' + esc(c.not_connected || 0) + ' not connected, ' + esc(c.failed || 0) + ' failed</span>' +
     (!s.configured ? '<div class="small" style="color:var(--gold)">Not connected: add your social publishing webhook once below. Until then, LSF approves posts but does not send them.</div>' : '');
@@ -466,8 +525,18 @@ function renderSocial(d) {
   document.getElementById('socialWebhook').value = s.webhook_url || '';
   document.getElementById('socialMaxCycle').value = s.max_per_cycle || 3;
   document.getElementById('socialMaxDay').value = s.max_per_day || 6;
+  document.getElementById('socialChannelFields').innerHTML = channels.map(ch => {
+    const conn = (s.channel_connections || {})[ch.key] || {};
+    return '<div class="row" style="align-items:flex-end;border-top:1px solid var(--line);padding-top:6px;margin-top:6px">' +
+      '<div style="flex:2;min-width:220px"><label>' + esc(ch.label) + ' webhook ' +
+      (ch.connected ? pill(ch.own_webhook ? 'own webhook' : 'shared webhook', 'ok') : pill('not connected', 'pending')) + '</label>' +
+      '<input type="text" data-channel-url="' + esc(ch.key) + '" value="' + esc(conn.webhook_url || '') + '" placeholder="https://... (leave blank to use shared webhook)"></div>' +
+      '<div style="flex:1;min-width:160px"><label>Tool token (optional; blank keeps saved)</label>' +
+      '<input type="password" data-channel-token="' + esc(ch.key) + '" autocomplete="new-password" placeholder="Only if your tool shows one"></div></div>';
+  }).join('');
   document.getElementById('socialApprovals').innerHTML = ((d.approvals || []).length ? '<table><tr><th>Meeting / campaign</th><th>Date</th><th>Channels</th><th>Topics</th><th>Status</th><th></th></tr>' +
     d.approvals.map(a => '<tr><td><b>' + esc(a.title || '') + '</b>' + (a.approved_text ? '<div class="muted small">Exact text approved</div>' : '') + '</td><td>' + esc(a.meeting_date || '') + '</td><td>' + (a.channels || []).map(x => pill(x)).join('') + '</td><td class="small">' + esc((a.topics || []).join(', ') || 'exact text') + '</td><td>' + pill(a.active === false ? 'revoked' : 'active', a.active === false ? 'fail' : 'ok') + '</td><td>' + (a.active === false ? '' : '<button type="button" class="alt" data-social-act="revoke" data-id="' + esc(a.id) + '">Revoke</button>') + '</td></tr>').join('') + '</table>' : '<div class="muted small">No meeting approvals recorded yet.</div>');
+  renderPromotions(d);
   const posts = d.posts || [];
   document.getElementById('socialPosts').innerHTML = posts.length ? posts.map(p =>
     '<details class="socialbox"' + (p.status === 'needs_approval' || p.status === 'failed' ? ' open' : '') + '><summary>' +
@@ -509,6 +578,17 @@ document.getElementById('socialSaveBtn').addEventListener('click', async () => {
   };
   const token = (document.getElementById('socialToken').value || '').trim();
   if (token) body.webhook_token = token;
+  const conns = {};
+  document.querySelectorAll('#socialChannelFields [data-channel-url]').forEach(el => {
+    const ch = el.dataset.channelUrl;
+    const url = (el.value || '').trim();
+    const tokEl = document.querySelector('#socialChannelFields [data-channel-token="' + ch + '"]');
+    const chTok = tokEl ? (tokEl.value || '').trim() : '';
+    conns[ch] = { webhook_url: url };
+    if (!url) conns[ch].clear_token = true;
+    else if (chTok) conns[ch].webhook_token = chTok;
+  });
+  if (Object.keys(conns).length) body.channel_connections = conns;
   const d = await postSocial('/settings', body);
   if (d) { document.getElementById('socialToken').value = ''; document.getElementById('socialMsg').textContent = 'Social settings saved.'; }
 });
@@ -554,6 +634,44 @@ document.getElementById('socialApprovals').addEventListener('click', async (e) =
   if (!confirm('Revoke this meeting approval?')) return;
   const d = await postSocial('/approvals/' + encodeURIComponent(btn.dataset.id) + '/revoke', {});
   if (d) document.getElementById('socialMsg').textContent = 'Meeting approval revoked.';
+});
+
+document.getElementById('socialPromotions').addEventListener('change', (e) => {
+  const sel = e.target.closest('select[data-promo-channel]');
+  if (sel) refreshPromoButton(sel.dataset.promoChannel);
+});
+
+document.getElementById('socialPromotions').addEventListener('click', async (e) => {
+  const btn = e.target.closest('button[data-promo-publish]');
+  if (!btn) return;
+  const id = btn.dataset.promoPublish;
+  const item = ((socialState || {}).promotions || []).find(x => x.id === id);
+  if (!item) return;
+  const sel = document.querySelector('select[data-promo-channel="' + id + '"]');
+  const mediaEl = document.querySelector('input[data-promo-media="' + id + '"]');
+  const channel = sel ? sel.value : (item.channel === 'multi-channel' ? 'facebook' : item.channel);
+  const mediaUrl = mediaEl ? (mediaEl.value || '').trim() : '';
+  const ask = item.approved ? 'Publish this approved item to ' + channel + '?' : 'This item needs approval. Approve it and publish to ' + channel + '?';
+  if (!confirm(ask)) return;
+  btn.disabled = true;
+  btn.textContent = 'Publishing...';
+  try {
+    const r = await api('/social/promotions/' + encodeURIComponent(id) + '/publish', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({channel: channel, media_url: mediaUrl})
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      document.getElementById('socialMsg').textContent = d.detail || ('Publish failed (' + r.status + ')');
+      refreshPromoButton(id);
+      return;
+    }
+    document.getElementById('socialMsg').textContent = 'Promotions item ' + ((d.post || {}).status || 'sent') + ' on ' + channel + '.';
+    renderSocial(d);
+  } catch (err) {
+    document.getElementById('socialMsg').textContent = 'Publish failed: ' + err;
+    refreshPromoButton(id);
+  }
 });
 
 let seoGscJson = '';
