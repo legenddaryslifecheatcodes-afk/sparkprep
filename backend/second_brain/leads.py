@@ -69,8 +69,8 @@ def _bucket_for(score: int, threshold: int) -> str:
 
 def _next_action(bucket: str) -> str:
     return {
-        HOT: "Sales Manager: contact today. Personal note, then offer the paid SparkPrep plan.",
-        WARM: "Sales: send the free-check-to-plan upgrade message and follow up in 2 days.",
+        HOT: "Sales Manager: review the drafted email and send it today. Then offer the paid SparkPrep plan.",
+        WARM: "Sales: review the drafted email, send it, and follow up in 2 days.",
         COLD: "Send the SparkPrep guide email and invite to the free KDP & IngramSpark book check.",
         NURTURE: "Keep on the low-touch email list. Recheck in 14 days.",
     }.get(bucket, "Classify this lead first.")
