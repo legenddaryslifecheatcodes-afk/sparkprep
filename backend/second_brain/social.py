@@ -8,10 +8,11 @@ publishes without per-post owner sign-off when it:
 Everything else waits in the dashboard as "needs approval". Private contact data is
 never posted, even with a meeting approval.
 
-Publishing uses one owner-connected webhook (LSF_SOCIAL_WEBHOOK_URL or the saved
-settings in the dashboard). The webhook forwards each post to the owner's social
-publishing tool, which posts to the LSF accounts on Facebook, X and LinkedIn.
-If no webhook is connected, the post is marked "not connected". We never fake a post.
+Publishing uses the owner-connected social publishing webhook (LSF_SOCIAL_WEBHOOK_URL
+or the saved settings in the dashboard), with optional per-channel webhooks. The
+webhook forwards each post to the owner's social publishing tool, which posts to the
+connected LSF accounts. If no webhook is connected for a channel, the post is marked
+"not connected". We never fake a post.
 """
 from __future__ import annotations
 
@@ -30,6 +31,17 @@ SOCIAL_SETTINGS_ID = "lsf_social"
 PRESENCE_NAME = "Legenddary Spark Force (the LSF Department)"
 PRESENCE_SHORT = "LSF"
 SOCIAL_CHANNELS = ("facebook", "instagram", "tiktok", "x", "youtube", "linkedin", "forum")
+CHANNEL_DETAILS = (
+    ("facebook", "Facebook Page", False),
+    ("instagram", "Instagram Business", True),
+    ("tiktok", "TikTok", True),
+    ("x", "X", False),
+    ("youtube", "YouTube", True),
+    ("linkedin", "LinkedIn Page", False),
+    ("forum", "Author forum", False),
+)
+# These channels must receive an image or video URL with the post.
+MEDIA_REQUIRED_CHANNELS = ("instagram", "tiktok", "youtube")
 # Text posts that can be sent directly to a social publishing tool without extra media production.
 AUTO_POST_CHANNELS = ("facebook", "x", "linkedin")
 AUTO_POST_FORMATS = ("post",)
@@ -59,6 +71,36 @@ def _int_setting(value, default: int, low: int, high: int) -> int:
     except (TypeError, ValueError):
         return default
     return max(low, min(high, n))
+
+
+def _channel_label(channel: str) -> str:
+    key = str(channel or "").strip().lower()
+    for ch, label, _ in CHANNEL_DETAILS:
+        if ch == key:
+            return label
+    return key or "channel"
+
+
+def _clean_connections(raw) -> dict:
+    out: dict = {}
+    if not isinstance(raw, dict):
+        return out
+    for ch in SOCIAL_CHANNELS:
+        conn = raw.get(ch)
+        if not isinstance(conn, dict):
+            continue
+        url = str(conn.get("webhook_url") or conn.get("url") or "").strip()
+        token = str(conn.get("webhook_token") or conn.get("token") or "").strip()
+        if url or token:
+            out[ch] = {"webhook_url": url[:500], "webhook_token": token[:500]}
+    return out
+
+
+def _channel_target(settings: dict, channel: str) -> dict:
+    conn = (settings.get("channel_connections") or {}).get(str(channel or "").strip().lower()) or {}
+    url = str(conn.get("webhook_url") or settings.get("webhook_url") or "").strip()
+    token = str(conn.get("webhook_token") or settings.get("webhook_token") or "").strip()
+    return {"webhook_url": url, "webhook_token": token}
 
 
 def _norm_text(value) -> str:
@@ -186,17 +228,39 @@ async def get_settings(db) -> dict:
             doc.get("max_per_day", os.environ.get("LSF_SOCIAL_MAX_PER_DAY")),
             DEFAULT_MAX_PER_DAY, 1, 50,
         ),
+        "channel_connections": _clean_connections(doc.get("channel_connections")),
+        "url_from_saved": bool(str(doc.get("webhook_url") or "").strip()),
+        "token_from_saved": bool(str(doc.get("webhook_token") or "").strip()),
     }
 
 
 def public_settings(settings: dict) -> dict:
     url = settings.get("webhook_url") or ""
     host = (urlparse(url).hostname or "") if url else ""
+    conns = settings.get("channel_connections") or {}
+    channels = []
+    public_conns = {}
+    for key, label, needs_media in CHANNEL_DETAILS:
+        target = _channel_target(settings, key)
+        conn = conns.get(key) or {}
+        own_url = str(conn.get("webhook_url") or "")
+        channels.append({
+            "key": key,
+            "label": label,
+            "needs_media": needs_media,
+            "connected": bool(target.get("webhook_url")),
+            "own_webhook": bool(own_url),
+        })
+        public_conns[key] = {
+            "webhook_url": own_url,
+            "webhook_host": (urlparse(own_url).hostname or "") if own_url else "",
+            "token_set": bool(conn.get("webhook_token")),
+        }
     return {
         "presence": PRESENCE_NAME,
         "enabled": bool(settings.get("enabled")),
         "auto_post": bool(settings.get("auto_post")),
-        "configured": bool(url),
+        "configured": any(c["connected"] for c in channels),
         "webhook_url": url,
         "webhook_host": host,
         "token_set": bool(settings.get("webhook_token")),
@@ -204,6 +268,8 @@ def public_settings(settings: dict) -> dict:
         "max_per_day": settings.get("max_per_day"),
         "auto_post_channels": list(AUTO_POST_CHANNELS),
         "auto_post_formats": list(AUTO_POST_FORMATS),
+        "channels": channels,
+        "channel_connections": public_conns,
     }
 
 
@@ -235,6 +301,29 @@ async def save_settings(db, payload: dict, actor: dict | None = None) -> dict:
             updates["webhook_token"] = ""
     if payload.get("clear_token"):
         updates["webhook_token"] = ""
+    if isinstance(payload.get("channel_connections"), dict):
+        current = _clean_connections(doc.get("channel_connections"))
+        for ch, val in payload["channel_connections"].items():
+            if ch not in SOCIAL_CHANNELS or not isinstance(val, dict):
+                continue
+            conn = current.get(ch, {})
+            if "webhook_url" in val or "url" in val:
+                url = _validate_webhook_url(str(val.get("webhook_url") or val.get("url") or ""))
+                if url:
+                    conn["webhook_url"] = url
+                else:
+                    conn.pop("webhook_url", None)
+                    conn.pop("webhook_token", None)
+            token = str(val.get("webhook_token") or "").strip()
+            if token:
+                conn["webhook_token"] = token[:500]
+            elif val.get("clear_token"):
+                conn.pop("webhook_token", None)
+            if conn:
+                current[ch] = conn
+            else:
+                current.pop(ch, None)
+        updates["channel_connections"] = current
     if "max_per_cycle" in payload and payload.get("max_per_cycle") not in (None, ""):
         updates["max_per_cycle"] = _int_setting(payload.get("max_per_cycle"), DEFAULT_MAX_PER_CYCLE, 1, 10)
     if "max_per_day" in payload and payload.get("max_per_day") not in (None, ""):
@@ -352,6 +441,7 @@ async def _post_webhook(settings: dict, post: dict) -> tuple[bool, dict | str]:
         "asset": post.get("asset") or "",
         "engagement": post.get("engagement") or "",
         "link": post.get("link") or "",
+        "media_url": post.get("media_url") or "",
         "approved_by": post.get("approved_by") or "",
         "approval_reason": post.get("approval_reason") or "",
     }
@@ -381,14 +471,15 @@ async def _post_webhook(settings: dict, post: dict) -> tuple[bool, dict | str]:
 
 async def _deliver_post(db, post: dict, settings: dict, actor_label: str = "auto") -> dict:
     """Try to publish one approved post and record the real result."""
-    if not settings.get("webhook_url"):
+    target = _channel_target(settings, post.get("channel") or "")
+    if not target.get("webhook_url"):
         fields = {
             "status": "not_connected",
-            "detail": "LSF social publisher is not connected. The owner must add the webhook once in LSF Social settings.",
+            "detail": f"No publishing webhook is connected for {_channel_label(post.get('channel') or '')}. Add it once in LSF Social settings.",
             "error": "",
         }
     else:
-        ok, result = await _post_webhook(settings, post)
+        ok, result = await _post_webhook(target, post)
         if ok:
             info = result if isinstance(result, dict) else {}
             fields = {
@@ -399,7 +490,7 @@ async def _deliver_post(db, post: dict, settings: dict, actor_label: str = "auto
             }
         else:
             fields = {"status": "failed", "error": str(result)[:300],
-                      "detail": "The publisher did not accept this post. Check the connection and retry."}
+                      "detail": "The social publisher did not accept this post. Check the connection and retry."}
     await store.update(db, "sb_social_posts", post["id"], fields)
     post = {**post, **fields}
     await store.audit(db, {"id": actor_label, "team": "promotions"}, "social_post", post["id"],
@@ -417,10 +508,10 @@ async def _create_post(db, content: dict, settings: dict, approvals: list[dict],
         if not settings.get("enabled") or not settings.get("auto_post"):
             status = "ready"
             detail = "Auto-post is off. Click Publish ready posts now to send this approved post."
-        elif not settings.get("webhook_url"):
+        elif not _channel_target(settings, content.get("channel") or "").get("webhook_url"):
             status = "not_connected"
             detail = "The post is approved, but LSF social publisher is not connected yet."
-    if decision["approved"] and not auto and not settings.get("webhook_url"):
+    if decision["approved"] and not auto and not _channel_target(settings, content.get("channel") or "").get("webhook_url"):
         status = "not_connected"
         detail = "The post is approved, but LSF social publisher is not connected yet."
     link = _first_link(_content_text(content))
@@ -439,6 +530,7 @@ async def _create_post(db, content: dict, settings: dict, approvals: list[dict],
         "asset": content.get("asset") or "",
         "engagement": content.get("engagement") or "",
         "link": link,
+        "media_url": "",
         "status": status,
         "detail": detail,
         "error": "",
@@ -572,6 +664,102 @@ async def publish_ready(db, cycle_id: str | None = None, actor: dict | None = No
     return {"cycle_id": cycle_id, "delivered": delivered, "failed": failed, "configured": bool(settings.get("webhook_url"))}
 
 
+def _validate_media_url(url: str) -> str:
+    url = (url or "").strip()
+    if not url:
+        return ""
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("Media URL must start with http:// or https://")
+    return url[:1000]
+
+
+async def publish_content_item(db, content_id: str, channel: str | None = None, media_url: str = "", actor: dict | None = None) -> dict:
+    """Owner action: publish one Promotions item to one channel, with manual approval if needed."""
+    content = _clean(await store.get_doc(db, "sb_public_content", content_id))
+    if not content:
+        raise ValueError("Promotions item not found.")
+    target_channel = str(channel or content.get("channel") or "").strip().lower()
+    if target_channel == "multi-channel":
+        raise ValueError("Choose a channel for this multi-channel item.")
+    if target_channel not in SOCIAL_CHANNELS:
+        raise ValueError("Unknown channel. Use facebook, instagram, tiktok, x, youtube, linkedin or forum.")
+    hard = private_data_issues(content)
+    if hard:
+        raise ValueError("Cannot publish: " + "; ".join(hard) + ". Private contact data is never posted.")
+    media = _validate_media_url(media_url)
+    label = _channel_label(target_channel)
+    settings = await get_settings(db)
+    approvals = await active_approvals(db)
+    rows = [p for p in await store.all_docs(db, "sb_social_posts")
+            if p.get("content_id") == content_id and p.get("channel") == target_channel]
+    rows.sort(key=lambda p: p.get("created_at") or "", reverse=True)
+    existing = rows[0] if rows else None
+    if existing and existing.get("status") == "published":
+        raise ValueError(f"This item is already published to {label}.")
+    if not media and existing:
+        media = str(existing.get("media_url") or "")
+    if target_channel in MEDIA_REQUIRED_CHANNELS and not media:
+        raise ValueError(f"{label} needs an image or video link. Add a media URL before publishing.")
+    decision = evaluate_content(content, approvals)
+    if decision["approved"]:
+        approved_by = decision.get("approved_by") or ""
+        reason = decision.get("approval_reason") or ""
+    elif existing and existing.get("approved_by") == "owner_manual":
+        approved_by = "owner_manual"
+        reason = existing.get("approval_reason") or f"Manually approved by {(actor or {}).get('name') or 'owner'}."
+    else:
+        approved_by = "owner_manual"
+        reason = f"Manually approved by {(actor or {}).get('name') or 'owner'} from Promotions items."
+    if existing:
+        fields = {
+            "media_url": media,
+            "approved": True,
+            "approved_by": approved_by,
+            "approval_reason": reason,
+            "status": "queued",
+            "detail": "",
+            "error": "",
+        }
+        await store.update(db, "sb_social_posts", existing["id"], fields)
+        post = {**existing, **fields}
+    else:
+        link = _first_link(_content_text(content))
+        post = await store.insert(db, "sb_social_posts", {
+            "cycle_id": content.get("cycle_id") or "",
+            "content_id": content_id,
+            "agent_id": content.get("agent_id") or "",
+            "fingerprint": content_fingerprint({**content, "channel": target_channel}),
+            "channel": target_channel,
+            "format": str(content.get("format") or "post").strip().lower(),
+            "title": content.get("title") or "",
+            "hook": content.get("hook") or "",
+            "body": content.get("body") or "",
+            "cta": content.get("cta") or "",
+            "hashtags": content.get("hashtags") or [],
+            "asset": content.get("asset") or "",
+            "engagement": content.get("engagement") or "",
+            "link": link,
+            "media_url": media,
+            "status": "queued",
+            "detail": "",
+            "error": "",
+            "approved": True,
+            "approved_by": approved_by,
+            "approval_reason": reason,
+            "meeting_approval_id": decision.get("meeting_approval_id") or "",
+            "published_at": "",
+            "external_id": "",
+            "permalink": "",
+            "auto": False,
+        })
+    post = await _deliver_post(db, post, settings, actor_label=(actor or {}).get("id") or "owner")
+    if actor:
+        await store.audit(db, actor, "publish_promotions_item", content_id, post.get("status") == "published",
+                          f"{target_channel}: {post.get('status')}"[:200])
+    return post
+
+
 async def approve_post(db, post_id: str, actor: dict | None = None) -> dict:
     post = _clean(await store.get_doc(db, "sb_social_posts", post_id))
     if not post:
@@ -615,10 +803,50 @@ async def overview(db, limit: int = 80) -> dict:
         item = dict(p)
         item["body"] = str(item.get("body") or "")[:1500]
         safe_posts.append(item)
+
+    pub = public_settings(settings)
+    cycles = await store.all_docs(db, "sb_cycles")
+    cycles.sort(key=lambda c: c.get("started_at") or c.get("created_at") or "", reverse=True)
+    latest_cycle = cycles[0].get("id") if cycles else ""
+    content = await store.all_docs(db, "sb_public_content")
+    if latest_cycle:
+        latest_content = [c for c in content if c.get("cycle_id") == latest_cycle]
+        if latest_content:
+            content = latest_content
+    content.sort(key=lambda c: (c.get("created_at") or "", c.get("id") or ""))
+    active_ap = [a for a in approvals if a.get("active", True)]
+    by_content: dict = {}
+    for p in posts:
+        cid = p.get("content_id") or ""
+        ch = p.get("channel") or ""
+        prev = by_content.setdefault(cid, {}).get(ch)
+        if not prev or (p.get("created_at") or "") > (prev.get("created_at") or ""):
+            by_content[cid][ch] = p
+    promotions = []
+    for c in content[:40]:
+        decision = evaluate_content(c, active_ap)
+        items_posts = {}
+        for ch, p in (by_content.get(c.get("id") or "") or {}).items():
+            items_posts[ch] = {
+                "id": p.get("id"), "status": p.get("status") or "",
+                "permalink": p.get("permalink") or "", "detail": p.get("detail") or "",
+                "error": p.get("error") or "", "media_url": p.get("media_url") or "",
+                "published_at": p.get("published_at") or "", "approved_by": p.get("approved_by") or "",
+            }
+        row = {key: c.get(key) for key in ("id", "cycle_id", "agent_id", "channel", "format", "title", "when", "hook", "cta", "hashtags", "asset", "engagement")}
+        row["body"] = str(c.get("body") or "")[:2000]
+        row["approved"] = bool(decision["approved"])
+        row["approved_by"] = decision.get("approved_by") or ""
+        row["approval_reason"] = decision.get("approval_reason") or ""
+        row["posts"] = items_posts
+        promotions.append(row)
+
     return {
-        "settings": public_settings(settings),
+        "settings": pub,
+        "channels": pub.get("channels") or [],
         "counts": counts,
         "posts": safe_posts,
+        "promotions": promotions,
         "approvals": approvals[:60],
         "active_approvals": len([a for a in approvals if a.get("active", True)]),
     }
