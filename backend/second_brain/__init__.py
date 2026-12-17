@@ -6,6 +6,7 @@ Wired through brain_api.py (which server.py imports):
 """
 from .api import build_router as _build_router
 from .seo_api import build_seo_router
+from .social_api import build_social_router
 from .orchestrator import (
     collect_metrics,
     ensure_ready,
@@ -23,6 +24,7 @@ def build_router(db, get_current_user, is_admin_user):
     """Base Second Brain routes plus owner-only SEO connection routes."""
     router = _build_router(db, get_current_user, is_admin_user)
     router.include_router(build_seo_router(db, get_current_user, is_admin_user))
+    router.include_router(build_social_router(db, get_current_user, is_admin_user))
     return router
 
 __all__ = [
