@@ -123,6 +123,7 @@ async def collect_metrics(db) -> dict:
     for sl in site_leads:
         for s in (sl.get("sources") or ["unknown"]):
             source_counter[s or "unknown"] += 1
+    outreach = await store.all_docs(db, "sb_outreach")
     cutoff = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
     sig_counter: Counter = Counter()
     snapshot = None
@@ -147,6 +148,12 @@ async def collect_metrics(db) -> dict:
         "traffic": {"todays_pageviews": len(pv_today)},
         "free_checks": {"total": len(claims)},
         "revenue": await _revenue(db),
+        "outreach": {
+            "drafted": sum(1 for o in outreach if o.get("status") == "draft"),
+            "sent": sum(1 for o in outreach if o.get("status") == "sent"),
+            "failed": sum(1 for o in outreach if o.get("status") == "failed"),
+            "total": len(outreach),
+        },
         "site_leads": {"total": len(site_leads), "sources": dict(source_counter.most_common(12))},
         "signals_24h": dict(sig_counter.most_common(20)),
         "site_snapshot": {"ok": (snapshot or {}).get("payload", {}).get("ok", False), "pages": [(snapshot or {}).get("payload", {}).get("pages", [])]},
@@ -263,7 +270,8 @@ async def _build_context(db, cycle: dict) -> dict:
                     "promo": "Free KDP & IngramSpark book check is free before December 31, 2026.",
                     "insights": "Owner Site Insights links visitor trouble to server failure logs with internal server-generated request IDs and shows background job failures such as exports. Every real 5xx server error is saved to failure_log with its request ID. Users can reset a forgotten password by email (one-time 1-hour link via Resend); owner email settings are at /admin/email.",
                     "model": "Free Groq model for Marketing and Promotions only; Sales, Acquisitions & Leads and the Second Brain use the rules engine or an opted-in private model.",
-                    "promotion_channels": "Facebook, Instagram, TikTok, X, YouTube, LinkedIn, and author/publisher forums. Promotions must output ready-to-publish posts, video scripts with shot lists, poster copy and layout briefs, forum posts and engagement replies."},
+                    "promotion_channels": "Facebook, Instagram, TikTok, X, YouTube, LinkedIn, and author/publisher forums. Promotions must output ready-to-publish posts, video scripts with shot lists, poster copy and layout briefs, forum posts and engagement replies.",
+                    "sales_outreach": "Sales drafts one human-reviewed email for each active sales lead. The owner reviews, edits and clicks Send in the Second Brain dashboard. No email is sent automatically. Reports list every department's full work, then totals. If a cycle has no sale (no won lead and no paid payment), the report verdict is FAILED: the team failed to gain productivity."},
         "metrics": await collect_metrics(db),
         "site_snapshot": await _latest_snapshot(db),
     }
@@ -561,3 +569,5 @@ def _team_digest(results: list[dict]) -> list[dict]:
                                for c in r.get("public_content", [])[:8]],
         })
     return digest
+
+
