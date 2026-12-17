@@ -214,7 +214,6 @@ def test_unhandled_server_error_is_logged_with_request_id_and_matched(monkeypatc
             item = next(f for f in group["failures"] if f["stage"] == "server_error")
             assert item["request_id"] == rid and item["error_type"] == "HTTP500"
             assert "jo@example.com" not in item["message"]
-            assert not any(f["request_id"] == rid for f in group["background_failures"] if False) if False else True
             assert not any(f["request_id"] == rid for f in data["background_failures"])
     finally:
         server.enrich_user = real_enrich
