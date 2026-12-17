@@ -399,7 +399,7 @@ async def _deliver_post(db, post: dict, settings: dict, actor_label: str = "auto
             }
         else:
             fields = {"status": "failed", "error": str(result)[:300],
-                      "detail": "The social publisher did not accept this post. Check the connection and retry."}
+                      "detail": "The publisher did not accept this post. Check the connection and retry."}
     await store.update(db, "sb_social_posts", post["id"], fields)
     post = {**post, **fields}
     await store.audit(db, {"id": actor_label, "team": "promotions"}, "social_post", post["id"],
@@ -614,7 +614,7 @@ async def overview(db, limit: int = 80) -> dict:
     for p in posts[:max(1, min(200, limit))]:
         item = dict(p)
         item["body"] = str(item.get("body") or "")[:1500]
-        safe_posts.append(safe_post if False else item)
+        safe_posts.append(item)
     return {
         "settings": public_settings(settings),
         "counts": counts,
