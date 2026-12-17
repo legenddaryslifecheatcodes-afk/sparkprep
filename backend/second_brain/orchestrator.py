@@ -25,7 +25,7 @@ import logging
 import os
 from datetime import datetime, timezone
 
-from . import store
+from . import social, store
 from .core import (
     BRAIN_SCHEMA, _build_context, _ingest_site_snapshot, _sync_site_leads, _team_outputs, _think,
     collect_metrics,
@@ -95,13 +95,18 @@ async def run_cycle(db, trigger: str = "manual") -> dict:
         ctx = await _build_context(db, cycle)
         await _stage_marketing(db, cycle, ctx)
         await _stage_promotions(db, cycle, ctx)
+        social_info = await social.auto_publish_cycle(db, cid)
         leads_info = await _stage_leads(db, cycle, ctx)
         sales_info = await _stage_sales(db, cycle, ctx)
         acq_info = await _stage_acquisitions(db, cycle, ctx)
         await _stage_brain(db, cycle, ctx)
         stats = await _cycle_stats(db, cid)
         stats.update({"leads_synced": synced, "leads_classified": leads_info.get("classified", 0),
-                      "moved_to_sales": len(sales_info.get("moved_to_sales", [])), "report_id": acq_info.get("report", {}).get("id")})
+                      "moved_to_sales": len(sales_info.get("moved_to_sales", [])), "report_id": acq_info.get("report", {}).get("id"),
+                      "social_created": social_info.get("created", 0),
+                      "social_published": social_info.get("published", 0),
+                      "social_failed": social_info.get("failed", 0),
+                      "social_needs_approval": social_info.get("needs_approval", 0)})
         await db.sb_cycles.update_one({"id": cid}, {"$set": {"status": "done", "finished_at": now_iso(), "stats": stats}})
         return {"ok": True, "cycle_id": cid, "number": cycle["number"], "stats": stats}
     except Exception as exc:
