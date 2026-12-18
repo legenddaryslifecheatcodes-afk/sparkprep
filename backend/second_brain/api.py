@@ -14,6 +14,8 @@ import secrets
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
+import traffic as _traffic
+
 from . import llm, orchestrator, store
 from .dashboard import DASHBOARD_HTML
 from .leads import can_update_lead_status, can_view_leads, can_view_vault
@@ -224,7 +226,7 @@ def build_router(db, get_current_user, is_admin_user) -> APIRouter:
         if not can_view_leads(c):
             await store.audit(db, c, "read_leads", "leads", False, "department isolation")
             raise HTTPException(403, "Leads are for Sales, Acquisitions, Leads and upper management.")
-        rows = await store.all_docs(db, "sb_leads")
+        rows = [r for r in await store.all_docs(db, "sb_leads") if not _traffic.is_test_lead(r)]
         if c.get("kind") == "agent" and c.get("team") == "sales" and c.get("id") != "brain":
             # Sales works the queue handed over by Leads: qualified + vaulted (hottest first) and everything after.
             queue_ids: set = set()
@@ -336,8 +338,12 @@ def build_router(db, get_current_user, is_admin_user) -> APIRouter:
         if not can_view_vault(c):
             await store.audit(db, c, "read_vault", "lead_vault", False, "restricted area")
             raise HTTPException(403, "The Lead Vault is restricted to the Leads department, the Acquisitions Manager, the Second Brain and upper management.")
-        entries = sorted(await store.all_docs(db, "sb_vault"), key=lambda v: (-int(v.get("score") or 0), v.get("created_at") or ""))
-        leads = {l.get("id"): l for l in await store.all_docs(db, "sb_leads")}
+        all_leads = await store.all_docs(db, "sb_leads")
+        test_lead_ids = {l.get("id") for l in all_leads if _traffic.is_test_lead(l)}
+        entries = sorted([v for v in await store.all_docs(db, "sb_vault")
+                          if v.get("lead_id") not in test_lead_ids and not _traffic.is_test_lead(v)],
+                         key=lambda v: (-int(v.get("score") or 0), v.get("created_at") or ""))
+        leads = {l.get("id"): l for l in all_leads if not _traffic.is_test_lead(l)}
         out = []
         for v in entries:
             lead = leads.get(v.get("lead_id")) or {}
