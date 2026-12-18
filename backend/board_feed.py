@@ -13,6 +13,8 @@ import json
 import logging
 from datetime import datetime, timedelta, timezone
 
+from traffic import is_real_pageview, is_test_email
+
 logger = logging.getLogger("sparkprep")
 
 PREFIX = "SPSTATS "
@@ -31,7 +33,7 @@ async def build_stats(db, *, admin_email: str = "", now=None) -> dict:
     five_min_ago = (now - timedelta(minutes=5)).isoformat()
     live = set()
     async for pv in db.pageviews.find({"day": {"$in": day_list}}):
-        if pv.get("bot") or pv.get("event", "pageview") != "pageview":
+        if not is_real_pageview(pv):
             continue
         d, v = pv.get("day"), pv.get("visitor")
         if d in per_day and v:
@@ -46,13 +48,15 @@ async def build_stats(db, *, admin_email: str = "", now=None) -> dict:
     month_start = month + "-01"
     signups_7d = signups_month = 0
     async for u in db.users.find({}):
-        if u.get("is_guest") or (admin_email and u.get("email") == admin_email):
+        if u.get("is_guest") or (admin_email and u.get("email") == admin_email) or is_test_email(u.get("email") or ""):
             continue
         made = str(u.get("created_at", ""))[:10]
         signups_7d += made >= week_start
         signups_month += made >= month_start
     checks_7d = checks_month = 0
     async for c in db.free_audit_claims.find({}):
+        if is_test_email(c.get("email") or c.get("claimed_email") or ""):
+            continue
         claimed = str(c.get("claimed_at", ""))[:10]
         checks_7d += claimed >= week_start
         checks_month += claimed >= month_start
