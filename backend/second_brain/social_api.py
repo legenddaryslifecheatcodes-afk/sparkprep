@@ -4,7 +4,9 @@ The Second Brain overseer is read-only here too: it may GET the social status, b
 non-GET request with the brain agent key is refused and logged in the audit trail.
 The owner can connect Facebook and Instagram directly inside SparkPrep, save the Meta
 app settings, connect/disconnect the Meta account, and publish Promotions items with
-one click. OAuth callback routes use one-time state values instead of an admin token.
+one click. The owner can also save an Upload-Post API key (no Meta developer app
+needed) and disconnect it. OAuth callback routes use one-time state values instead
+of an admin token.
 """
 from __future__ import annotations
 
@@ -13,7 +15,7 @@ import secrets
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
-from . import meta, social, store
+from . import meta, social, store, uploadpost
 
 
 def build_social_router(db, get_current_user, is_admin_user) -> APIRouter:
@@ -50,6 +52,7 @@ def build_social_router(db, get_current_user, is_admin_user) -> APIRouter:
     async def _overview(request: Request) -> dict:
         data = await social.overview(db)
         data["meta"] = await meta.public_status(db, request)
+        data["upload_post"] = await uploadpost.public_status(db)
         return data
 
     @router.get("/social")
@@ -106,6 +109,21 @@ def build_social_router(db, get_current_user, is_admin_user) -> APIRouter:
         form = await request.form()
         page = await meta.choose_page(db, str(form.get("pick_id") or ""), str(form.get("page_id") or ""))
         return HTMLResponse(page)
+
+    @router.post("/social/uploadpost/config")
+    async def save_uploadpost_config(request: Request, payload: dict = Body(default={}), c: dict = Depends(actor)):
+        _require_admin(c)
+        try:
+            await uploadpost.verify_and_save(db, payload or {}, actor=c)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        return {"ok": True, **(await _overview(request))}
+
+    @router.post("/social/uploadpost/disconnect")
+    async def disconnect_uploadpost(request: Request, c: dict = Depends(actor)):
+        _require_admin(c)
+        removed = await uploadpost.disconnect(db, c)
+        return {"ok": True, "disconnected": removed, **(await _overview(request))}
 
     @router.post("/social/approvals")
     async def add_social_approval(request: Request, payload: dict = Body(default={}), c: dict = Depends(actor)):
