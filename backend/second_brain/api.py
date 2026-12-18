@@ -106,6 +106,8 @@ def build_router(db, get_current_user, is_admin_user) -> APIRouter:
             "viewer": {"kind": c.get("kind"), "id": c.get("id"), "team": c.get("team"), "name": c.get("name")},
             "running": orchestrator.is_running(),
             "scheduler_running": orchestrator.scheduler_running(),
+            "loop_status": "disabled_empty_positions",
+            "model_in_use": False,
             "llm_configured": llm.llm_configured(),
             "llm_provider": llm.active_provider(),
             "latest_public_content": latest_content[:40] if can_see_content else [],
@@ -151,17 +153,14 @@ def build_router(db, get_current_user, is_admin_user) -> APIRouter:
     @router.post("/cycle/run")
     async def run_cycle_now(c: dict = Depends(actor)):
         _require_admin(c)
-        if orchestrator.is_running():
-            return {"ok": False, "reason": "A loop cycle is already running."}
-        _spawn(orchestrator.run_cycle(db, trigger="manual"))
-        await store.audit(db, c, "run_cycle", "manual", True)
-        return {"ok": True, "started": True}
+        await store.audit(db, c, "run_cycle_blocked", "manual", False, "All LSF positions are empty")
+        return {"ok": False, "started": False, "reason": orchestrator.EMPTY_REASON}
 
     @router.post("/brain-report")
     async def brain_report_now(label: str = "manual", c: dict = Depends(actor)):
         _require_admin(c)
-        _spawn(orchestrator.run_brain_report(db, label=label))
-        return {"ok": True, "started": True}
+        await store.audit(db, c, "brain_report_blocked", label, False, "Second Brain overseer is empty and not built")
+        return {"ok": False, "started": False, "reason": "The Second Brain overseer is empty and not built. No report was written."}
 
     # ---------------- department data ----------------
 
