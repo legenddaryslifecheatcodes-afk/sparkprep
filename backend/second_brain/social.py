@@ -9,10 +9,12 @@ Everything else waits in the dashboard as "needs approval". Private contact data
 never posted, even with a meeting approval.
 
 Publishing uses the direct Meta connection for Facebook Page and Instagram Business
-when the owner connected it inside SparkPrep. Other channels use the owner-connected
-social publishing webhook (LSF_SOCIAL_WEBHOOK_URL or the saved settings in the
-dashboard), with optional per-channel webhooks. If no direct connection or webhook
-is connected for a channel, the post is marked "not connected". We never fake a post.
+when the owner connected it inside SparkPrep. If that is not connected, Facebook and
+Instagram use the saved Upload-Post connection (no Meta developer app needed). Other
+channels use the owner-connected social publishing webhook (LSF_SOCIAL_WEBHOOK_URL or
+the saved settings in the dashboard), with optional per-channel webhooks. If no
+direct connection, Upload-Post connection or webhook is connected for a channel, the
+post is marked "not connected". We never fake a post.
 """
 from __future__ import annotations
 
@@ -23,7 +25,7 @@ import re
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 
-from . import meta, store
+from . import meta, store, uploadpost
 
 logger = logging.getLogger("sparkprep.second_brain")
 
@@ -234,15 +236,21 @@ async def get_settings(db) -> dict:
     }
 
 
-def public_settings(settings: dict, meta_status: dict | None = None) -> dict:
+def public_settings(settings: dict, meta_status: dict | None = None, uploadpost_status: dict | None = None) -> dict:
     url = settings.get("webhook_url") or ""
     host = (urlparse(url).hostname or "") if url else ""
     conns = settings.get("channel_connections") or {}
     meta_status = meta_status or {}
-    direct_map = {
+    uploadpost_status = uploadpost_status or {}
+    meta_map = {
         "facebook": bool(meta_status.get("page_connected")),
         "instagram": bool(meta_status.get("instagram_connected")),
     }
+    up_map = {
+        "facebook": bool(uploadpost_status.get("facebook_connected")),
+        "instagram": bool(uploadpost_status.get("instagram_connected")),
+    }
+    direct_map = {k: bool(meta_map.get(k)) or bool(up_map.get(k)) for k in ("facebook", "instagram")}
     channels = []
     public_conns = {}
     for key, label, needs_media in CHANNEL_DETAILS:
@@ -256,6 +264,8 @@ def public_settings(settings: dict, meta_status: dict | None = None) -> dict:
             "needs_media": needs_media,
             "connected": bool(target.get("webhook_url")) or direct,
             "direct": direct,
+            "meta_direct": bool(meta_map.get(key)),
+            "upload_post": bool(up_map.get(key)),
             "own_webhook": bool(own_url),
         })
         public_conns[key] = {
@@ -480,7 +490,12 @@ async def _channel_is_connected(db, settings: dict, channel: str) -> bool:
     if _channel_target(settings, channel).get("webhook_url"):
         return True
     try:
-        return await meta.channel_connected(db, channel)
+        if await meta.channel_connected(db, channel):
+            return True
+    except Exception:
+        pass
+    try:
+        return await uploadpost.channel_connected(db, channel)
     except Exception:
         return False
 
@@ -494,6 +509,10 @@ async def _deliver_post(db, post: dict, settings: dict, actor_label: str = "auto
         direct = await meta.channel_connected(db, channel)
     except Exception:
         direct = False
+    try:
+        up_connected = await uploadpost.channel_connected(db, channel)
+    except Exception:
+        up_connected = False
     if direct:
         ok, result = await meta.publish_post(db, channel, post)
         if ok:
@@ -509,10 +528,25 @@ async def _deliver_post(db, post: dict, settings: dict, actor_label: str = "auto
             fields = {"status": "failed", "error": str(result)[:300],
                       "detail": "Meta did not accept this post. Check the Meta connection and the post, then retry.",
                       "publisher": "meta_direct"}
+    elif up_connected:
+        ok, result = await uploadpost.publish_post(db, channel, post)
+        if ok:
+            info = result if isinstance(result, dict) else {}
+            fields = {
+                "status": "published", "published_at": store.now_iso(), "error": "",
+                "external_id": info.get("external_id") or "",
+                "permalink": info.get("permalink") or "",
+                "detail": f"Published to LSF {_channel_label(channel)} through Upload-Post.",
+                "publisher": "uploadpost",
+            }
+        else:
+            fields = {"status": "failed", "error": str(result)[:300],
+                      "detail": "Upload-Post did not accept this post. Check the Upload-Post connection and the post, then retry.",
+                      "publisher": "uploadpost"}
     elif not target.get("webhook_url"):
         fields = {
             "status": "not_connected",
-            "detail": f"No direct connection or publishing webhook is connected for {_channel_label(channel)}. Connect it once in LSF Social settings.",
+            "detail": f"No direct connection, Upload-Post connection or publishing webhook is connected for {_channel_label(channel)}. Connect it once in LSF Social settings.",
             "error": "",
         }
     else:
@@ -700,7 +734,10 @@ async def publish_ready(db, cycle_id: str | None = None, actor: dict | None = No
                           f"delivered {delivered}, failed {failed}")
     configured = bool(settings.get("webhook_url"))
     if not configured:
-        configured = any([await meta.channel_connected(db, "facebook"), await meta.channel_connected(db, "instagram")])
+        configured = any([
+            await meta.channel_connected(db, "facebook"), await meta.channel_connected(db, "instagram"),
+            await uploadpost.channel_connected(db, "facebook"), await uploadpost.channel_connected(db, "instagram"),
+        ])
     return {"cycle_id": cycle_id, "delivered": delivered, "failed": failed, "configured": configured}
 
 
@@ -845,7 +882,8 @@ async def overview(db, limit: int = 80) -> dict:
         safe_posts.append(item)
 
     meta_status = await meta.public_status(db)
-    pub = public_settings(settings, meta_status)
+    up_status = await uploadpost.public_status(db)
+    pub = public_settings(settings, meta_status, up_status)
     cycles = await store.all_docs(db, "sb_cycles")
     cycles.sort(key=lambda c: c.get("started_at") or c.get("created_at") or "", reverse=True)
     latest_cycle = cycles[0].get("id") if cycles else ""
@@ -891,6 +929,7 @@ async def overview(db, limit: int = 80) -> dict:
         "approvals": approvals[:60],
         "active_approvals": len([a for a in approvals if a.get("active", True)]),
         "meta": meta_status,
+        "upload_post": up_status,
     }
 
 
