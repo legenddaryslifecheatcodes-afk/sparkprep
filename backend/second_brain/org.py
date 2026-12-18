@@ -20,7 +20,7 @@ COMPANY_BRIEF = (
     "error is saved to the failure log with its request ID. Users can reset a forgotten password by email "
     "(one-time link, 1 hour, Resend free plan); the owner saves the mail key and sender at /admin/email. "
     "The marketing, promotions, sales, acquisitions and leads team is Legenddary Spark Force (the LSF Department). "
-    "The Second Brain uses a free Groa model for Marketing and Promotions only; Sales, Acquisitions & Leads "
+    "The Second Brain uses a free Groq model for Marketing and Promotions only; Sales, Acquisitions & Leads "
     "and the Second Brain use the rules engine or an opted-in private model. "
     "Sales drafts human-reviewed outreach emails; the owner reviews, edits and sends them from the Second Brain "
     "dashboard. No sales email sends automatically. Reports show every department's full findings, "
@@ -144,7 +144,7 @@ AGENTS: list[AgentDef] = [
     AgentDef(
         "acq-1", "Lead Classifier", "Lead Classifier (Leads sub-division)", "acquisitions", "agent", "leads-asst",
         "Classify new leads into buckets: hot, warm, cold, nurture. Give each lead a score 0-100, tags, a reason "
-        "and a next action. Hot leads must be tagged clearly and routed to the vault quickly.",
+        "and a next action. Hot leads must be tagged clearly and sent to the vault quickly.",
     ),
     AgentDef(
         "acq-2", "Lead Qualifier", "Lead Qualifier (Leads sub-division)", "acquisitions", "agent", "leads-asst",

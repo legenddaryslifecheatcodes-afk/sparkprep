@@ -417,7 +417,7 @@ def build_overseer_view(data: dict) -> dict:
         recourse.append(f"Leads: classify the {lead_totals['unclassified']} unclassified lead(s) and place hot leads in the Lead Vault.")
     if int(totals.get("public_content") or 0) and not social_published:
         if not social.get("configured"):
-            recourse.append("Owner: connect the LSF social channels once in LSF Social settings. Connect the Facebook Page and Instagram account with Upload-Post (no Meta developer app) or directly with your own Meta app, or use a publishing webhook for other channels. After that, brand-safe and meeting-approved posts publish without per-post sign-off.")
+            recourse.append("Owner: connect the LSF social channels once in LSF Social settings. Connect the Facebook Page, Instagram, TikTok, X, YouTube and LinkedIn accounts with Upload-Post (no developer apps for Facebook and Instagram), or connect the Facebook Page and Instagram directly with your own Meta app, or use a publishing webhook for other channels. After that, brand-safe and meeting-approved posts publish without per-post sign-off.")
         elif social_needs:
             recourse.append(f"Owner/Promotions: add a meeting approval for the {social_needs} post(s) that need approval, or approve them in LSF Social.")
         elif social_ready:

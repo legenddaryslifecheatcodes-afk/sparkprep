@@ -10,11 +10,12 @@ never posted, even with a meeting approval.
 
 Publishing uses the direct Meta connection for Facebook Page and Instagram Business
 when the owner connected it inside SparkPrep. If that is not connected, Facebook and
-Instagram use the saved Upload-Post connection (no Meta developer app needed). Other
-channels use the owner-connected social publishing webhook (LSF_SOCIAL_WEBHOOK_URL or
-the saved settings in the dashboard), with optional per-channel webhooks. If no
-direct connection, Upload-Post connection or webhook is connected for a channel, the
-post is marked "not connected". We never fake a post.
+Instagram use the saved Upload-Post connection (no Meta developer app needed).
+Upload-Post also publishes to TikTok, X, YouTube and LinkedIn when those accounts are
+connected there. Other channels use the owner-connected social publishing webhook
+(LSF_SOCIAL_WEBHOOK_URL or the saved settings in the dashboard), with optional
+per-channel webhooks. If no direct connection, Upload-Post connection or webhook is
+connected for a channel, the post is marked "not connected". We never fake a post.
 """
 from __future__ import annotations
 
@@ -246,11 +247,14 @@ def public_settings(settings: dict, meta_status: dict | None = None, uploadpost_
         "facebook": bool(meta_status.get("page_connected")),
         "instagram": bool(meta_status.get("instagram_connected")),
     }
-    up_map = {
-        "facebook": bool(uploadpost_status.get("facebook_connected")),
-        "instagram": bool(uploadpost_status.get("instagram_connected")),
-    }
-    direct_map = {k: bool(meta_map.get(k)) or bool(up_map.get(k)) for k in ("facebook", "instagram")}
+    up_channels = set(uploadpost_status.get("connected_channels") or [])
+    if not up_channels:
+        if uploadpost_status.get("facebook_connected"):
+            up_channels.add("facebook")
+        if uploadpost_status.get("instagram_connected"):
+            up_channels.add("instagram")
+    up_map = {key: key in up_channels for key, _, _ in CHANNEL_DETAILS}
+    direct_map = {key: bool(meta_map.get(key)) or bool(up_map.get(key)) for key, _, _ in CHANNEL_DETAILS}
     channels = []
     public_conns = {}
     for key, label, needs_media in CHANNEL_DETAILS:
@@ -736,8 +740,12 @@ async def publish_ready(db, cycle_id: str | None = None, actor: dict | None = No
     if not configured:
         configured = any([
             await meta.channel_connected(db, "facebook"), await meta.channel_connected(db, "instagram"),
-            await uploadpost.channel_connected(db, "facebook"), await uploadpost.channel_connected(db, "instagram"),
         ])
+    if not configured:
+        for ch in ("facebook", "instagram", "tiktok", "x", "youtube", "linkedin"):
+            if await uploadpost.channel_connected(db, ch):
+                configured = True
+                break
     return {"cycle_id": cycle_id, "delivered": delivered, "failed": failed, "configured": configured}
 
 

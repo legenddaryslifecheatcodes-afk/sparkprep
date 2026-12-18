@@ -1,17 +1,21 @@
-"""Upload-Post posting for the LSF Department: Facebook Page and Instagram without a Meta app.
+"""Upload-Post posting for the LSF Department: one key for Facebook Page, Instagram, TikTok, X, YouTube and LinkedIn.
 
-Upload-Post runs its own approved Meta app. The owner signs in at upload-post.com,
-connects the Facebook Page and Instagram account in the Upload-Post dashboard, and
-saves the Upload-Post API key once in SparkPrep. SparkPrep encrypts the key, finds
-the Legenddary SparkPrep Page automatically, and posts text and photo items to the
-Page and Instagram. No API key, app secret or token is returned by the API, logged,
-or stored in plain text.
+Upload-Post runs its own approved apps for each platform. The owner signs in at
+upload-post.com, connects the accounts in the Upload-Post dashboard, and saves the
+Upload-Post API key once in SparkPrep. SparkPrep encrypts the key, finds the
+Legenddary SparkPrep Facebook Page and LinkedIn Page automatically, and posts text,
+photo and video items from SparkPrep. No API key, app secret or token is returned by
+the API, logged, or stored in plain text.
+
+Text posts go to Facebook, X and LinkedIn. Photo posts go to Facebook, Instagram,
+TikTok, X and LinkedIn. Video posts go to Facebook, Instagram, TikTok, X, YouTube and
+LinkedIn. TikTok posting needs an Upload-Post paid plan; the free plan allows the
+other platforms up to the monthly upload limit.
 """
 from __future__ import annotations
 
 import asyncio
 import os
-import re
 from urllib.parse import urlparse
 
 from . import meta, store
@@ -21,6 +25,19 @@ DEFAULT_API_BASE = "https://api.upload-post.com/api"
 TARGET_PAGE_ID = "61597659213820"
 TARGET_PAGE_NAME = "legenddary sparkprep"
 VIDEO_EXTENSIONS = (".mp4", ".mov", ".m4v", ".webm")
+
+SUPPORTED_CHANNELS = ("facebook", "instagram", "tiktok", "x", "youtube", "linkedin")
+CHANNEL_LABELS = {
+    "facebook": "Facebook Page",
+    "instagram": "Instagram",
+    "tiktok": "TikTok",
+    "x": "X",
+    "youtube": "YouTube",
+    "linkedin": "LinkedIn",
+}
+TEXT_CHANNELS = ("facebook", "x", "linkedin")
+PHOTO_CHANNELS = ("facebook", "instagram", "tiktok", "x", "linkedin")
+VIDEO_CHANNELS = ("facebook", "instagram", "tiktok", "x", "youtube", "linkedin")
 
 
 def _api_base() -> str:
@@ -33,6 +50,13 @@ def _scrub(text: str, secret: str = "") -> str:
     if secret:
         out = out.replace(secret, "[hidden]")
     return out[:400]
+
+
+def _short_title(text: str, limit: int) -> str:
+    clean = " ".join(str(text or "").split())
+    if len(clean) <= limit:
+        return clean
+    return clean[:max(1, limit - 1)].rstrip() + "…"
 
 
 def _clean_key(value) -> str:
@@ -99,28 +123,54 @@ async def _load_connection(db) -> tuple[str, dict, str]:
     return key, doc, ""
 
 
+def _stored_accounts(doc: dict) -> dict:
+    """Normalized account map for every supported channel, from a saved connection doc."""
+    raw = doc.get("accounts") if isinstance(doc.get("accounts"), dict) else {}
+    page_ok = bool(doc.get("page_id"))
+    ig_ok = bool(doc.get("ig_connected"))
+    out: dict = {}
+    for ch in SUPPORTED_CHANNELS:
+        if ch == "facebook":
+            out[ch] = {"connected": page_ok, "username": str(doc.get("page_name") or doc.get("page_id") or "") if page_ok else ""}
+        elif ch == "instagram":
+            out[ch] = {"connected": ig_ok, "username": str(doc.get("ig_username") or "") if ig_ok else ""}
+        else:
+            acct = raw.get(ch) if isinstance(raw.get(ch), dict) else {}
+            connected = bool(acct.get("connected"))
+            username = str(acct.get("username") or "") if connected else ""
+            if ch == "linkedin" and connected:
+                username = str(doc.get("linkedin_page_name") or username)
+            out[ch] = {"connected": connected, "username": username}
+    return out
+
+
 async def channel_connected(db, channel: str) -> bool:
     key, doc, _ = await _load_connection(db)
     if not key:
         return False
     channel = str(channel or "").strip().lower()
+    if channel not in SUPPORTED_CHANNELS:
+        return False
     if channel == "facebook":
         return bool(doc.get("page_id"))
     if channel == "instagram":
         return bool(doc.get("ig_connected"))
-    return False
+    return bool((_stored_accounts(doc).get(channel) or {}).get("connected"))
 
 
 async def public_status(db) -> dict:
     key, doc, token_error = await _load_connection(db)
     configured = bool(key)
-    page_ok = bool(configured and doc.get("page_id"))
-    ig_ok = bool(configured and doc.get("ig_connected"))
+    accounts = _stored_accounts(doc) if configured else {ch: {"connected": False, "username": ""} for ch in SUPPORTED_CHANNELS}
+    page_ok = bool(configured and accounts.get("facebook", {}).get("connected"))
+    ig_ok = bool(configured and accounts.get("instagram", {}).get("connected"))
     usage = doc.get("usage") if isinstance(doc.get("usage"), dict) else {}
     pages = doc.get("pages") if isinstance(doc.get("pages"), list) else []
-    return {
+    connected_channels = ([ch for ch in SUPPORTED_CHANNELS
+                           if configured and (accounts.get(ch) or {}).get("connected")])
+    status = {
         "provider": "uploadpost",
-        "label": "Upload-Post (Facebook Page and Instagram without a Meta developer app)",
+        "label": "Upload-Post (Facebook Page, Instagram, TikTok, X, YouTube and LinkedIn without developer apps)",
         "configured": configured,
         "api_key_set": bool(str(doc.get("api_key_enc") or "")),
         "profile": str(doc.get("profile") or ""),
@@ -134,16 +184,24 @@ async def public_status(db) -> dict:
         "pages": pages,
         "instagram_connected": ig_ok,
         "ig_username": str(doc.get("ig_username") or "") if ig_ok else "",
+        "linkedin_page_id": str(doc.get("linkedin_page_id") or "") if configured else "",
+        "linkedin_page_name": str(doc.get("linkedin_page_name") or "") if configured else "",
+        "accounts": accounts if configured else {},
+        "connected_channels": connected_channels,
         "connected_at": str(doc.get("connected_at") or "") if configured else "",
         "connected_by": str(doc.get("connected_by") or "") if configured else "",
         "last_checked_at": str(doc.get("last_checked_at") or ""),
         "last_error": str(doc.get("last_error") or ""),
         "token_error": token_error,
-        "connected_channels": ([*(["facebook"] if page_ok else []), *(["instagram"] if ig_ok else [])]),
         "signup_url": "https://app.upload-post.com/login",
         "keys_url": "https://app.upload-post.com/api-keys",
         "manage_url": "https://app.upload-post.com/manage-users",
     }
+    for ch in ("tiktok", "x", "youtube", "linkedin"):
+        acct = (accounts.get(ch) or {})
+        status[f"{ch}_connected"] = bool(configured and acct.get("connected"))
+        status[f"{ch}_username"] = str(acct.get("username") or "") if configured and acct.get("connected") else ""
+    return status
 
 
 def _account_connected(value) -> bool:
@@ -169,7 +227,7 @@ def _account_username(value) -> str:
 
 def _profile_has_socials(profile: dict) -> bool:
     sa = profile.get("social_accounts") if isinstance(profile.get("social_accounts"), dict) else {}
-    return _account_connected(sa.get("facebook")) or _account_connected(sa.get("instagram"))
+    return any(_account_connected(sa.get(ch)) for ch in SUPPORTED_CHANNELS)
 
 
 def _pick_page(pages: list[dict], wanted_ids: list[str]) -> dict | None:
@@ -186,8 +244,26 @@ def _pick_page(pages: list[dict], wanted_ids: list[str]) -> dict | None:
     return None
 
 
+def _pick_linkedin_page(li_data: dict) -> tuple[str, str, bool]:
+    """Return (page_id, page_name, pinned). Use the pinned Page, else the SparkPrep/Legenddary Page."""
+    selected_id = str(li_data.get("selected_page_id") or "").strip()
+    selected_name = str(li_data.get("selected_page_name") or "").strip()
+    if selected_id:
+        return selected_id[:120], (selected_name or selected_id)[:120], True
+    pages_li = li_data.get("pages") if isinstance(li_data.get("pages"), list) else []
+    for raw in pages_li:
+        if not isinstance(raw, dict):
+            continue
+        pid = str(raw.get("id") or "").strip()
+        name = str(raw.get("name") or "").strip()
+        low = name.lower()
+        if pid and ("sparkprep" in low or "legenddary" in low):
+            return pid[:120], name[:120], False
+    return "", "", False
+
+
 async def verify_and_save(db, payload: dict, actor: dict | None = None) -> dict:
-    """Check the Upload-Post API key, find the LSF Page and Instagram, and save the key encrypted."""
+    """Check the Upload-Post API key, find the LSF accounts, and save the key encrypted."""
     payload = payload or {}
     existing = await db.sb_social_connections.find_one({"id": UP_CONNECTION_ID}) or {}
     if payload.get("api_key"):
@@ -267,6 +343,28 @@ async def verify_and_save(db, payload: dict, actor: dict | None = None) -> dict:
     if fb_linked and not pages and not page_id and not last_error:
         last_error = "Facebook is linked in Upload-Post, but no Page was found. Connect the Legenddary SparkPrep Page in Upload-Post, then click Refresh connection."
 
+    accounts: dict = {}
+    for ch in ("tiktok", "x", "youtube", "linkedin"):
+        acct = sa.get(ch)
+        connected = _account_connected(acct)
+        accounts[ch] = {"connected": connected, "username": _account_username(acct) if connected else ""}
+
+    linkedin_page_id = ""
+    linkedin_page_name = ""
+    if accounts["linkedin"]["connected"]:
+        ok_l, li_data, err_l = await _http_request(
+            "GET", f"{base}/uploadposts/users/linkedin-page", headers=headers, params={"profile_username": profile_username},
+        )
+        if ok_l:
+            linkedin_page_id, linkedin_page_name, _pinned = _pick_linkedin_page(li_data)
+            if linkedin_page_name:
+                accounts["linkedin"]["username"] = linkedin_page_name
+            elif not last_error:
+                last_error = ("LinkedIn is connected, but no LinkedIn Page matched SparkPrep. Posts go to the LinkedIn member profile. "
+                              "Pin the SparkPrep Page in Upload-Post (Manage Users > LinkedIn), then click Refresh connection.")
+        elif not last_error and "404" not in f"{err_l}".lower() and "not found" not in f"{err_l}".lower():
+            last_error = "Could not list LinkedIn Pages: " + _scrub(err_l, api_key)
+
     now = store.now_iso()
     actor_label = (actor or {}).get("email") or (actor or {}).get("id") or "owner"
     fields = {
@@ -285,6 +383,9 @@ async def verify_and_save(db, payload: dict, actor: dict | None = None) -> dict:
         "fb_linked": fb_linked,
         "ig_connected": ig_connected,
         "ig_username": ig_username,
+        "accounts": accounts,
+        "linkedin_page_id": linkedin_page_id,
+        "linkedin_page_name": linkedin_page_name,
         "connected_by": str(existing.get("connected_by") or actor_label)[:200],
         "connected_at": str(existing.get("connected_at") or now),
         "last_checked_at": now,
@@ -296,10 +397,11 @@ async def verify_and_save(db, payload: dict, actor: dict | None = None) -> dict:
     else:
         await db.sb_social_connections.insert_one(fields)
     if actor:
+        linked = [ch for ch in SUPPORTED_CHANNELS if (ch == "facebook" and page_id) or (ch == "instagram" and ig_connected)
+                  or (ch not in ("facebook", "instagram") and accounts.get(ch, {}).get("connected"))]
         await store.audit(
             db, actor, "save_uploadpost_config", UP_CONNECTION_ID, True,
-            f"Upload-Post key saved; profile {profile_username}; Page {page_name or 'not linked'}; "
-            f"Instagram {'linked' if ig_connected else 'not linked'}; key not logged",
+            f"Upload-Post key saved; profile {profile_username}; connected channels: {', '.join(linked) or 'none'}; key not logged",
         )
     return await public_status(db)
 
@@ -313,7 +415,8 @@ async def disconnect(db, actor: dict | None = None) -> bool:
         "status": "disconnected",
         "api_key_enc": "", "profile": "", "profile_display": "", "email": "", "plan": "",
         "usage": {}, "page_id": "", "page_name": "", "pages": [], "fb_linked": False,
-        "ig_connected": False, "ig_username": "", "last_error": "",
+        "ig_connected": False, "ig_username": "", "accounts": {},
+        "linkedin_page_id": "", "linkedin_page_name": "", "last_error": "",
         "disconnected_at": now, "updated_at": now,
     }})
     if actor:
@@ -352,6 +455,7 @@ def _result_info(entry: dict) -> tuple[str, str]:
 async def _poll_status(api_key: str, request_id: str, channel: str) -> tuple[bool, dict | str]:
     base = _api_base()
     headers = _auth(api_key)
+    label = CHANNEL_LABELS.get(channel, channel)
     try:
         attempts = max(1, min(15, int(os.environ.get("LSF_UPLOADPOST_POLL_ATTEMPTS", "6"))))
     except (TypeError, ValueError):
@@ -376,12 +480,88 @@ async def _poll_status(api_key: str, request_id: str, channel: str) -> tuple[boo
                 return False, _scrub(str(msg), api_key)[:300]
         status = str(data.get("status") or "").lower()
         if status == "failed":
-            return False, "Upload-Post could not publish this post. Check the Page connection and content, then retry."
+            return False, f"Upload-Post could not publish this post to {label}. Check the connection and content, then retry."
         if status == "completed":
-            return False, "Upload-Post finished without a post result. Check the Page before you try again."
+            return False, f"Upload-Post finished without a {label} post result. Check {label} before you try again."
         if attempt < attempts - 1 and pause:
             await asyncio.sleep(pause)
-    return False, f"Upload-Post is still processing this post ({request_id[:60]}). Check the Page in a minute before you try again."
+    return False, f"Upload-Post is still processing this post ({request_id[:60]}). Check {label} in a minute before you try again."
+
+
+def _message_limit(channel: str) -> int:
+    return {
+        "instagram": 2200,
+        "tiktok": 2200,
+        "x": 2200,
+        "linkedin": 3000,
+        "youtube": 4900,
+        "facebook": 60000,
+    }.get(channel, 2200)
+
+
+def _build_upload(conn: dict, profile: str, channel: str, post: dict, kind: str, message: str) -> tuple[str, dict]:
+    """Return (endpoint, JSON body) for one Upload-Post call on one channel."""
+    base = _api_base()
+    body: dict = {"user": profile, "platform": [channel]}
+    page_id = str(conn.get("page_id") or "")
+    li_page = str(conn.get("linkedin_page_id") or "")
+    media = str(post.get("media_url") or "").strip()
+    post_title = str(post.get("title") or "").strip() or message
+
+    if kind == "text":
+        body["title"] = message
+        if channel == "facebook":
+            body["facebook_page_id"] = page_id
+            link = str(post.get("link") or "").strip()
+            if link:
+                body["facebook_link_url"] = link
+        elif channel == "linkedin":
+            body["linkedin_description"] = message
+            if li_page:
+                body["target_linkedin_page_id"] = li_page
+        return f"{base}/upload_text", body
+
+    if kind == "photo":
+        body["photos"] = [media]
+        body["title"] = message
+        if channel == "instagram":
+            body["instagram_description"] = message
+        elif channel == "facebook":
+            body["facebook_page_id"] = page_id
+            body["facebook_no_story"] = True
+        elif channel == "tiktok":
+            body["tiktok_title"] = _short_title(message, 90)
+            body["tiktok_description"] = message
+        elif channel == "linkedin":
+            body["linkedin_description"] = message
+            if li_page:
+                body["target_linkedin_page_id"] = li_page
+        return f"{base}/upload_photos", body
+
+    # video
+    body["video"] = media
+    if channel == "youtube":
+        body["title"] = _short_title(post_title, 100)
+        body["youtube_title"] = body["title"]
+        body["description"] = message
+        body["youtube_description"] = message
+    elif channel == "tiktok":
+        body["title"] = message
+        body["tiktok_title"] = message
+    elif channel == "linkedin":
+        body["title"] = _short_title(post_title, 200)
+        body["linkedin_description"] = message
+        if li_page:
+            body["target_linkedin_page_id"] = li_page
+    elif channel == "instagram":
+        body["title"] = message
+        body["description"] = message
+    elif channel == "facebook":
+        body["title"] = message
+        body["facebook_page_id"] = page_id
+    else:
+        body["title"] = message
+    return f"{base}/upload", body
 
 
 async def publish_post(db, channel: str, post: dict) -> tuple[bool, dict | str]:
@@ -390,8 +570,9 @@ async def publish_post(db, channel: str, post: dict) -> tuple[bool, dict | str]:
     api_key, conn, err = await _load_connection(db)
     if not api_key:
         return False, err or "Upload-Post is not connected. Save the Upload-Post API key in LSF Social settings."
-    if channel not in ("facebook", "instagram"):
-        return False, "Upload-Post posting supports Facebook and Instagram only."
+    if channel not in SUPPORTED_CHANNELS:
+        return False, "Upload-Post posting supports Facebook, Instagram, TikTok, X, YouTube and LinkedIn."
+    label = CHANNEL_LABELS.get(channel, channel)
     profile = str(conn.get("profile") or "").strip()
     if not profile:
         return False, "The Upload-Post profile is missing. Click Refresh connection in LSF Social settings."
@@ -399,32 +580,39 @@ async def publish_post(db, channel: str, post: dict) -> tuple[bool, dict | str]:
         return False, "No Facebook Page is linked in Upload-Post. Connect the Legenddary SparkPrep Page in Upload-Post, then click Refresh connection."
     if channel == "instagram" and not conn.get("ig_connected"):
         return False, "No Instagram account is connected in Upload-Post. Connect a Business or Creator Instagram account in Upload-Post, then click Refresh connection."
+    if channel not in ("facebook", "instagram"):
+        acct = (_stored_accounts(conn).get(channel) or {})
+        if not acct.get("connected"):
+            return False, f"No {label} account is connected in Upload-Post. Connect it in Upload-Post (Manage Users), then click Refresh connection."
+
     media = str(post.get("media_url") or "").strip()
-    if media and _is_video_url(media):
-        return False, "Upload-Post posting here supports text and photo posts. Use the direct Meta connection for video posts."
-    if channel == "instagram" and not media:
-        return False, "Instagram needs a public image URL. Add a media URL before publishing."
-    message = meta._compose_message(post, 2200 if channel == "instagram" else 60000)
-    body: dict = {"user": profile, "platform": [channel], "title": message}
-    if channel == "facebook":
-        body["facebook_page_id"] = str(conn.get("page_id") or "")
-        link = str(post.get("link") or "").strip()
-        if link:
-            body["facebook_link_url"] = link
-    if media:
-        body["photos"] = [media]
-        if channel == "instagram":
-            body["instagram_description"] = message
-        elif channel == "facebook":
-            body["facebook_no_story"] = True
-        endpoint = f"{_api_base()}/upload_photos"
+    is_video = bool(media and _is_video_url(media))
+    if channel == "youtube":
+        if not is_video:
+            return False, "YouTube needs a public video URL (.mp4, .mov, .m4v or .webm). Add a video URL before publishing."
+        kind = "video"
+    elif not media:
+        if channel in TEXT_CHANNELS:
+            kind = "text"
+        else:
+            return False, f"{label} needs a public image or video URL. Add a media URL before publishing."
+    elif is_video:
+        kind = "video"
     else:
-        endpoint = f"{_api_base()}/upload_text"
+        if channel not in PHOTO_CHANNELS:
+            return False, f"{label} does not accept image posts through Upload-Post. Add a video URL."
+        kind = "photo"
+
+    message = meta._compose_message(post, _message_limit(channel))
+    endpoint, body = _build_upload(conn, profile, channel, post, kind, message)
 
     ok, data, err = await _http_request("POST", endpoint, headers=_auth(api_key), json_body=body)
     if not ok or data.get("success") is False:
         msg = err or data.get("message") or data.get("error") or "Upload-Post did not accept the post."
-        return False, ("Upload-Post did not accept the post: " + _scrub(str(msg), api_key))[:300]
+        text = _scrub(str(msg), api_key)
+        if channel == "tiktok" and ("paid" in text.lower() or "plan" in text.lower()):
+            text += " TikTok posting needs an Upload-Post paid plan."
+        return False, ("Upload-Post did not accept the post: " + text)[:300]
     entry = _platform_result(data, channel)
     if entry is not None:
         if entry.get("success") is True:
@@ -438,4 +626,4 @@ async def publish_post(db, channel: str, post: dict) -> tuple[bool, dict | str]:
     url = str(data.get("url") or data.get("post_url") or "").strip()
     if data.get("success") and url:
         return True, {"external_id": str(data.get("post_id") or data.get("platform_post_id") or "")[:200], "permalink": url[:500]}
-    return False, "Upload-Post did not return a post result. Check the Page before you try again."
+    return False, f"Upload-Post did not return a {label} post result. Check {label} before you try again."

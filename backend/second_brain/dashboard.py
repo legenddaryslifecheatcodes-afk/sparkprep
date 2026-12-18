@@ -161,15 +161,15 @@ DASHBOARD_HTML = r"""<!doctype html>
     <h2>LSF Social <span class="tag">Legenddary Spark Force has its own social media presence. Brand-safe or meeting-approved posts publish without per-post sign-off.</span></h2>
     <div id="socialSummary" class="muted">Loading...</div>
     <div id="socialMsg" class="msg"></div>
-    <details class="socialbox" open><summary>Post to Facebook &amp; Instagram without a Meta app (Upload-Post)</summary>
+    <details class="socialbox" open><summary>Post to Facebook, Instagram, TikTok, X, YouTube &amp; LinkedIn without developer apps (Upload-Post)</summary>
       <div class="body">
         <div id="upStatus" class="small" style="margin-bottom:8px">Loading...</div>
         <ol class="small" style="margin:4px 0 8px 18px;padding:0;line-height:1.7">
           <li>Open <a href="https://app.upload-post.com/login" target="_blank" rel="noopener">app.upload-post.com/login</a>. Enter <b>owner@legenddary.com</b> and click <b>Send magic link</b>.</li>
           <li>Open your Zoho mail at <a href="https://mail.zoho.com" target="_blank" rel="noopener">mail.zoho.com</a> and click the Upload-Post sign-in link. The free plan needs no card.</li>
           <li>In Upload-Post, open <a href="https://app.upload-post.com/api-keys" target="_blank" rel="noopener">API Keys</a>, click <b>Generate New API Key</b>, and copy the key.</li>
-          <li>In Upload-Post, open <a href="https://app.upload-post.com/manage-users" target="_blank" rel="noopener">Manage Users</a>. Connect <b>Facebook</b> (choose the <b>Legenddary SparkPrep</b> Page) and <b>Instagram</b> (Business or Creator account).</li>
-          <li>Paste the key below and click <b>Save &amp; check</b>. SparkPrep finds the Page and Instagram automatically.</li>
+          <li>In Upload-Post, open <a href="https://app.upload-post.com/manage-users" target="_blank" rel="noopener">Manage Users</a>. Connect the accounts you signed up for: <b>Facebook</b> (choose the <b>Legenddary SparkPrep</b> Page), <b>Instagram</b> (Business or Creator account), <b>TikTok</b>, <b>X</b>, <b>YouTube</b> and <b>LinkedIn</b> (pin the SparkPrep Page). Connect only the accounts you have.</li>
+          <li>Paste the key below and click <b>Save &amp; check</b>. SparkPrep finds each connected account automatically.</li>
         </ol>
         <label for="upApiKey">Upload-Post API key (hidden after save)</label>
         <input id="upApiKey" type="password" autocomplete="new-password" placeholder="Paste once; leave blank to keep saved">
@@ -179,7 +179,7 @@ DASHBOARD_HTML = r"""<!doctype html>
           <button type="button" class="alt" id="upDisconnectBtn">Disconnect</button>
         </div>
         <div id="upMsg" class="msg"></div>
-        <div class="hint muted small">Upload-Post has its own approved Meta app, so you skip the Meta developer form. The free plan gives 10 posts a month; each connected platform uses one upload. SparkPrep stores the key encrypted and never shows it again. After you connect accounts in Upload-Post, click Refresh connection here.</div>
+        <div class="hint muted small">Upload-Post has its own approved apps, so you skip Meta and other developer forms. The free plan gives 10 posts a month across all connected platforms and does not include TikTok posting; TikTok posting needs a paid plan. Text posts go to Facebook, X and LinkedIn. Photo posts go to Facebook, Instagram, TikTok, X and LinkedIn. Video posts go to all six channels, including YouTube. SparkPrep stores the key encrypted and never shows it again. After you connect accounts in Upload-Post, click Refresh connection here.</div>
       </div>
     </details>
     <details class="socialbox"><summary>Direct Facebook &amp; Instagram connection (inside SparkPrep, needs a Meta developer app)</summary>
@@ -563,6 +563,15 @@ function renderMeta(d) {
   document.getElementById('metaDisconnectBtn').style.display = (m.page_connected || m.instagram_connected) ? '' : 'none';
 }
 
+const UP_CHANNELS = [['facebook','Facebook Page'],['instagram','Instagram'],['tiktok','TikTok'],['x','X'],['youtube','YouTube'],['linkedin','LinkedIn']];
+function upAccount(u, key) {
+  const accts = u.accounts || {};
+  if (accts[key]) return accts[key];
+  if (key === 'facebook') return {connected: !!u.facebook_connected, username: u.page_name || ''};
+  if (key === 'instagram') return {connected: !!u.instagram_connected, username: u.ig_username || ''};
+  return {connected: !!u[key + '_connected'], username: u[key + '_username'] || ''};
+}
+
 function renderUploadPost(d) {
   const u = d.upload_post || {};
   const st = document.getElementById('upStatus');
@@ -571,17 +580,23 @@ function renderUploadPost(d) {
   const usageText = (usage.remaining !== undefined && usage.remaining !== null)
     ? ' &middot; Uploads left this month: <b>' + esc(usage.remaining) + '</b>' + (usage.limit ? ' of ' + esc(usage.limit) : '')
     : '';
+  const connected = UP_CHANNELS.filter(([key]) => upAccount(u, key).connected);
+  const missing = UP_CHANNELS.filter(([key]) => !upAccount(u, key).connected);
   st.innerHTML =
     pill(u.configured ? 'Upload-Post key saved' : 'Upload-Post not set', u.configured ? 'ok' : 'pending') + ' ' +
-    pill(u.facebook_connected ? 'Facebook Page connected' : 'Facebook Page not connected', u.facebook_connected ? 'ok' : 'pending') + ' ' +
-    pill(u.instagram_connected ? 'Instagram connected' : 'Instagram not connected', u.instagram_connected ? 'ok' : 'pending') +
+    UP_CHANNELS.map(([key, label]) => {
+      const a = upAccount(u, key);
+      return pill(label + (a.connected ? ' connected' : ' not connected'), a.connected ? 'ok' : 'pending');
+    }).join(' ') +
     (u.configured ? '<div style="margin-top:4px">' +
       (u.email ? 'Account: <b>' + esc(u.email) + '</b>' : '') +
       (u.plan ? ' &middot; Plan: <b>' + esc(u.plan) + '</b>' : '') + usageText +
-      (u.page_id
-        ? '<div>Page: <b>' + esc(u.page_name || u.page_id) + '</b>' +
-          (u.instagram_connected ? ' &middot; Instagram: <b>@' + esc(u.ig_username || 'connected') + '</b>' : ' &middot; No Instagram account connected yet') + '</div>'
-        : '<div class="muted">No Facebook Page is linked yet. Connect the Legenddary SparkPrep Page in Upload-Post, then click Refresh connection.</div>') +
+      '<div>' + (connected.length
+        ? connected.map(([key, label]) => label + ': <b>' + esc(upAccount(u, key).username || 'connected') + '</b>').join(' &middot; ')
+        : 'No channel is connected yet. Connect the accounts you signed up for in Upload-Post, then click Refresh connection.') + '</div>' +
+      (connected.length && missing.length
+        ? '<div class="muted">Not connected yet: ' + esc(missing.map(([, label]) => label).join(', ')) + '. Add them in Upload-Post later, then click Refresh connection.</div>'
+        : '') +
       '</div>' : '') +
     (u.last_error ? '<div style="color:var(--red);margin-top:4px">' + esc(u.last_error) + '</div>' : '') +
     (u.token_error ? '<div style="color:var(--red);margin-top:4px">' + esc(u.token_error) + '</div>' : '');
@@ -604,7 +619,7 @@ function renderSocial(d) {
     esc(d.active_approvals || 0) + ' active meeting approval(s) &middot; ' +
     esc(c.published || 0) + ' published, ' + esc(c.needs_approval || 0) + ' need approval, ' +
     esc(c.ready || 0) + ' ready, ' + esc(c.not_connected || 0) + ' not connected, ' + esc(c.failed || 0) + ' failed</span>' +
-    (!s.configured ? '<div class="small" style="color:var(--gold)">Not connected: connect Facebook &amp; Instagram with Upload-Post above (no Meta app), or directly with Meta, or add a webhook for other channels. Until then, LSF approves posts but does not send them.</div>' : '');
+    (!s.configured ? '<div class="small" style="color:var(--gold)">Not connected: connect your channels with Upload-Post above (Facebook, Instagram, TikTok, X, YouTube, LinkedIn), or connect Facebook &amp; Instagram directly with Meta, or add a webhook for other channels. Until then, LSF approves posts but does not send them.</div>' : '');
   document.getElementById('socialEnabled').checked = !!s.enabled;
   document.getElementById('socialAuto').checked = !!s.auto_post;
   document.getElementById('socialWebhook').value = s.webhook_url || '';
@@ -666,9 +681,8 @@ document.getElementById('upSaveBtn').addEventListener('click', async () => {
     if (d) {
       document.getElementById('upApiKey').value = '';
       const u = d.upload_post || {};
-      msg.textContent = 'Saved. ' +
-        (u.facebook_connected ? 'Facebook Page ' + (u.page_name || u.page_id) + ' is connected. ' : 'No Facebook Page is linked yet. ') +
-        (u.instagram_connected ? 'Instagram @' + (u.ig_username || 'connected') + ' is connected.' : 'Instagram is not connected yet.');
+      const names = UP_CHANNELS.filter(([k]) => upAccount(u, k).connected).map(([, label]) => label);
+      msg.textContent = 'Saved. ' + (names.length ? 'Connected: ' + names.join(', ') + '.' : 'No channel is connected yet. Connect them in Upload-Post, then click Refresh connection.');
     }
   } finally {
     btn.disabled = false;
@@ -684,9 +698,8 @@ document.getElementById('upRefreshBtn').addEventListener('click', async () => {
     const d = await postSocial('/uploadpost/config', {}, 'upMsg');
     if (d) {
       const u = d.upload_post || {};
-      msg.textContent = 'Checked. ' +
-        (u.facebook_connected ? 'Page: ' + (u.page_name || u.page_id) + '. ' : 'No Facebook Page linked. ') +
-        (u.instagram_connected ? 'Instagram connected.' : 'Instagram not connected.');
+      const names = UP_CHANNELS.filter(([k]) => upAccount(u, k).connected).map(([, label]) => label);
+      msg.textContent = 'Checked. ' + (names.length ? 'Connected: ' + names.join(', ') + '.' : 'No channel is connected yet.');
     }
   } finally {
     btn.disabled = false;
