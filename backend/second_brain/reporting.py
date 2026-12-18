@@ -149,11 +149,12 @@ async def build_report_data(db, cycle_id: str, metrics: dict | None = None) -> d
                      for k in ("published", "failed", "needs_approval", "ready", "not_connected", "held", "queued")}
     social_configured = False
     try:
-        from . import meta as _meta
+        from . import meta as _meta, uploadpost as _uploadpost
         from .social import get_settings as _social_settings, public_settings as _social_public
         _ss = await _social_settings(db)
         _ms = await _meta.public_status(db)
-        social_configured = bool(_social_public(_ss, _ms).get("configured"))
+        _up = await _uploadpost.public_status(db)
+        social_configured = bool(_social_public(_ss, _ms, _up).get("configured"))
     except Exception:
         social_configured = False
 
@@ -416,7 +417,7 @@ def build_overseer_view(data: dict) -> dict:
         recourse.append(f"Leads: classify the {lead_totals['unclassified']} unclassified lead(s) and place hot leads in the Lead Vault.")
     if int(totals.get("public_content") or 0) and not social_published:
         if not social.get("configured"):
-            recourse.append("Owner: connect the LSF social channels once in LSF Social settings. Connect the Facebook Page and Instagram Business account directly, or use a publishing webhook for other channels. After that, brand-safe and meeting-approved posts publish without per-post sign-off.")
+            recourse.append("Owner: connect the LSF social channels once in LSF Social settings. Connect the Facebook Page and Instagram account with Upload-Post (no Meta developer app) or directly with your own Meta app, or use a publishing webhook for other channels. After that, brand-safe and meeting-approved posts publish without per-post sign-off.")
         elif social_needs:
             recourse.append(f"Owner/Promotions: add a meeting approval for the {social_needs} post(s) that need approval, or approve them in LSF Social.")
         elif social_ready:
@@ -424,7 +425,7 @@ def build_overseer_view(data: dict) -> dict:
         elif social_not_connected:
             recourse.append("Owner: connect the LSF social publisher, then click Publish ready posts now.")
         elif social_failed:
-            recourse.append("Owner: check the LSF social webhook, then retry the failed posts in LSF Social.")
+            recourse.append("Owner: check the Upload-Post or Meta connection or the LSF social webhook, then retry the failed posts in LSF Social.")
     elif social_published:
         recourse.append(f"LSF social: {social_published} post(s) are published on the LSF channels. Keep the brand and meeting approvals current.")
     if agent_errors:
