@@ -10,8 +10,10 @@ reads DASHBOARD_HTML):
 - open/closed panels and the scroll position survive a refresh;
 - native arrow / PageUp / PageDown / Home / End scrolling is no longer
   interrupted by the page redrawing under the reader;
-- laptop wheel and trackpad scrolling is slowed down and capped, with a
-  Gentle / Normal / Browser selector in the header.
+- wheel events are never intercepted: native smooth scrolling and sideways
+  wheel scrolling over tables work as the browser intends;
+- an optional page spacing selector (Compact / Default / Roomy) changes how
+  much content each native scroll step crosses.
 """
 from __future__ import annotations
 
@@ -19,9 +21,16 @@ from . import dashboard as _dashboard
 
 _CSS_INSERT = """
   /* Mobile scroll and table stability */
-  html { -webkit-text-size-adjust:100%; scroll-behavior:auto; }
+  html { -webkit-text-size-adjust:100%; scroll-behavior:smooth; }
   body { overflow-x:hidden; }
-  .tablewrap { width:100%; max-width:100%; overflow-x:auto; -webkit-overflow-scrolling:touch; }
+  .tablewrap { width:100%; max-width:100%; overflow-x:auto; overscroll-behavior-x:contain; -webkit-overflow-scrolling:touch; }
+  html[data-scroll-pace="compact"] main { padding-top:12px; padding-bottom:40px; }
+  html[data-scroll-pace="compact"] section { padding:10px 12px; margin-bottom:10px; }
+  html[data-scroll-pace="compact"] th, html[data-scroll-pace="compact"] td { padding:4px 6px; line-height:1.3; }
+  html[data-scroll-pace="roomy"] main { padding-top:24px; padding-bottom:80px; }
+  html[data-scroll-pace="roomy"] section { padding:20px; margin-bottom:24px; }
+  html[data-scroll-pace="roomy"] th, html[data-scroll-pace="roomy"] td { padding:10px; line-height:1.6; }
+  html[data-scroll-pace="roomy"] details .body { line-height:1.6; }
   th, td { overflow-wrap:anywhere; }
   section { scroll-margin-top:12px; }
   details summary { scroll-margin-top:12px; }
@@ -78,7 +87,7 @@ function applyUiState(keepScroll) {
     if (uiState.open.has(k)) el.open = uiState.open.get(k);
     else uiState.open.set(k, el.open);
   });
-  if (keepScroll) window.scrollTo(0, uiState.scrollY);
+  if (keepScroll) { try { window.scrollTo({top: uiState.scrollY, behavior: 'instant'}); } catch (e) { window.scrollTo(0, uiState.scrollY); } }
 }
 function wrapTables(root) {
   (root || document).querySelectorAll('table').forEach(t => {
@@ -94,7 +103,7 @@ new MutationObserver(() => wrapTables(document)).observe(document.body, { childL
 wrapTables(document);
 let lastUserAt = Date.now();
 function markUser() { lastUserAt = Date.now(); uiState.scrollY = window.scrollY; }
-['pointerdown', 'touchstart', 'wheel', 'keydown', 'scroll'].forEach(ev => window.addEventListener(ev, markUser, { passive: true }));
+['pointerdown', 'touchstart', 'keydown', 'scroll'].forEach(ev => window.addEventListener(ev, markUser, { passive: true }));
 document.addEventListener('input', (e) => { if (e.target && e.target.dataset) { e.target.dataset.dirty = '1'; } markUser(); });
 function userIsBusy() {
   const a = document.activeElement;
@@ -126,41 +135,27 @@ _OLD_BOOT = """load();
 loadSeo();
 setInterval(load, 60000);"""
 
-_NEW_BOOT = """(function setupGentleWheel() {
+_NEW_BOOT = """(function setupScrollPace() {
   if (!window.matchMedia || !window.matchMedia('(pointer:fine)').matches) return;
-  const speeds = { gentle: 0.4, normal: 0.7, native: 0 };
-  let mode = 'gentle';
-  try { mode = localStorage.getItem('sbScrollSpeed') || 'gentle'; } catch (e) {}
-  if (!(mode in speeds)) mode = 'gentle';
-  function onWheel(e) {
-    if (e.ctrlKey || e.defaultPrevented || speeds[mode] === 0) return;
-    const tw = e.target && e.target.closest ? e.target.closest('.tablewrap') : null;
-    if (tw && Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
-    let d = e.deltaY || 0;
-    if (!d) return;
-    if (e.deltaMode === 1) d *= 32;
-    else if (e.deltaMode === 2) d *= window.innerHeight;
-    const cap = 110;
-    if (Math.abs(d) > cap) d = Math.sign(d) * cap;
-    const amount = d * speeds[mode];
-    if (!amount) return;
-    e.preventDefault();
-    window.scrollBy(0, amount);
-    markUser();
-  }
-  window.addEventListener('wheel', onWheel, { passive: false });
+  const modes = { compact: 'Compact spacing (faster)', 'default': 'Default spacing', roomy: 'Roomy spacing (gentler)' };
+  let mode = 'default';
+  try { mode = localStorage.getItem('sbScrollPace') || 'default'; } catch (e) {}
+  if (!(mode in modes)) mode = 'default';
+  function apply() { document.documentElement.setAttribute('data-scroll-pace', mode); }
+  apply();
   const sel = document.createElement('select');
-  sel.id = 'scrollSpeed';
-  sel.title = 'Mouse wheel and trackpad scroll speed';
-  sel.setAttribute('aria-label', 'Scroll speed');
+  sel.id = 'scrollPace';
+  sel.title = 'Page spacing: changes how much content each native scroll step crosses. It does not capture the mouse wheel.';
+  sel.setAttribute('aria-label', 'Page spacing');
   sel.style.cssText = 'background:#22304f;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:7px 8px;font:inherit;';
-  [['gentle', 'Gentle scroll'], ['normal', 'Normal scroll'], ['native', 'Browser scroll']].forEach(([v, l]) => {
-    const o = document.createElement('option'); o.value = v; o.textContent = l; sel.appendChild(o);
+  Object.keys(modes).forEach(v => {
+    const o = document.createElement('option'); o.value = v; o.textContent = modes[v]; sel.appendChild(o);
   });
   sel.value = mode;
   sel.addEventListener('change', () => {
-    mode = sel.value in speeds ? sel.value : 'gentle';
-    try { localStorage.setItem('sbScrollSpeed', mode); } catch (e) {}
+    mode = sel.value in modes ? sel.value : 'default';
+    try { localStorage.setItem('sbScrollPace', mode); } catch (e) {}
+    apply();
   });
   const header = document.querySelector('header');
   if (header) header.insertBefore(sel, document.getElementById('refreshBtn') || null);
