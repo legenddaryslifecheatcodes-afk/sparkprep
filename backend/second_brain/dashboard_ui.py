@@ -13,7 +13,9 @@ reads DASHBOARD_HTML):
 - wheel events are never intercepted: native smooth scrolling and sideways
   wheel scrolling over tables work as the browser intends;
 - an optional page spacing selector (Compact / Default / Roomy) changes how
-  much content each native scroll step crosses.
+  much content each native scroll step crosses;
+- the dashboard says the truth: all 20 LSF positions are empty, no agent runs
+  and no report is generated.
 """
 from __future__ import annotations
 
@@ -171,11 +173,73 @@ def _replace_once(html: str, old: str, new: str) -> str:
     return html.replace(old, new, 1)
 
 
+_EMPTY_UI_REPLACEMENTS = [
+    (
+        '<div class="sub">20-agent team + overseer &middot; one perpetual loop &middot; Lead Vault</div>',
+        '<div class="sub">The LSF Department: 20 empty positions &middot; no agents run &middot; no reports written</div>',
+    ),
+    (
+        '<button id="runBtn">Run loop now</button>',
+        '<button id="runBtn" disabled title="No agent runs while all 20 LSF positions are empty">Loop paused</button>',
+    ),
+    (
+        '<h2>Latest loop cycles <span class="tag">Marketing → Promotions → Leads → Sales → Acquisitions → Second Brain</span></h2>',
+        '<h2>LSF loop <span class="tag">Paused: all 20 positions are empty. No agent runs.</span></h2>',
+    ),
+    (
+        '<h2 style="margin-top:14px">Recent agent tasks</h2>',
+        '<h2 style="margin-top:14px">Recent agent tasks <span class="tag">None: no agent exists</span></h2>',
+    ),
+    (
+        '<h2>Reports <span class="tag">By department, then totals. Goal: sales. No sale = FAILED productivity.</span></h2>',
+        '<h2>Reports <span class="tag">No reports: all 20 LSF positions are empty and the overseer is not built.</span></h2>',
+    ),
+    (
+        '<h2>Promotions public content <span class="tag">Ready to publish: Facebook, Instagram, TikTok, X, YouTube, LinkedIn and author/publisher forums</span></h2>',
+        '<h2>Promotions public content <span class="tag">Empty: no Promotions agent runs</span></h2>',
+    ),
+    (
+        "  document.getElementById('status').textContent = d.running ? 'Loop is running now...' : (d.scheduler_running ? 'Scheduler on' : 'Scheduler off');\n  document.getElementById('runBtn').disabled = !!d.running;",
+        "  document.getElementById('status').textContent = 'All 20 LSF positions are empty. No agent runs.';\n  document.getElementById('runBtn').disabled = true;",
+    ),
+    (
+        "    card('Team size', d.team_size, 'gold'),",
+        "    card('Empty positions', (d.positions || {}).empty != null ? d.positions.empty : d.team_size, 'gold'),\n    card('Filled positions', (d.positions || {}).filled || 0, ''),",
+    ),
+    (
+        "    card('AI model', d.llm_configured ? (d.llm_provider === 'groq' ? 'Groq on' : (d.llm_provider === 'claude' ? 'Claude on' : 'AI on')) : 'rules only', d.llm_configured ? 'green' : ''),",
+        "    card('LSF status', 'Empty - no agents', ''),",
+    ),
+    (
+        "  document.getElementById('teamTag').textContent = agentCount + ' agents' + (hasOverseer ? ' + overseer' : '');",
+        "  document.getElementById('teamTag').textContent = agentCount + ' open positions · 0 filled' + (hasOverseer ? ' · overseer empty' : '');",
+    ),
+    (
+        "    '<table>' + teams[t].map(a => '<tr><td><b>' + esc(a.name) + '</b><div class=\"muted small\">' + esc(a.title) + '</div></td><td>' + pill(a.id) + (a.reports_to ? '<div class=\"muted small\">reports to ' + esc(a.reports_to) + '</div>' : '') + '</td></tr>').join('') + '</table></div>'",
+        "    '<table>' + teams[t].map(a => '<tr><td><b>' + esc(a.title || 'Open position') + '</b><div class=\"muted small\">' + esc(a.name || 'Open position') + '</div></td><td>' + pill('EMPTY', 'pending') + (a.reports_to ? '<div class=\"muted small\">reports to ' + esc(a.reports_to) + '</div>' : '') + '</td></tr>').join('') + '</table></div>'",
+    ),
+    (
+        "  ).join('') || '<div class=\"muted\">No agents seeded yet.</div>';",
+        "  ).join('') || '<div class=\"muted\">No positions seeded yet.</div>';",
+    ),
+    (
+        "  document.getElementById('publicContent').innerHTML = (d.latest_public_content || []).map(contentHtml).join('') || '<div class=\"muted\">No public content yet. Promotions writes posts, video scripts, poster briefs, forum posts and engagement replies in each cycle.</div>';",
+        "  document.getElementById('publicContent').innerHTML = (d.latest_public_content || []).map(contentHtml).join('') || '<div class=\"muted\">No public content. Promotions is empty; no agent writes posts.</div>';",
+    ),
+    (
+        "  if (!items.length) { el.innerHTML = '<div class=\"muted\">No sales outreach draft yet. Sales creates a draft after a lead moves into sales.</div>'; return; }",
+        "  if (!items.length) { el.innerHTML = '<div class=\"muted\">No sales outreach. Sales is empty; no draft is created automatically.</div>'; return; }",
+    ),
+]
+
+
 def build_html(html: str) -> str:
     html = _replace_once(html, "</style>", _CSS_INSERT + "</style>")
     html = _replace_once(html, _OLD_LOAD, _NEW_LOAD)
     html = _replace_once(html, _OLD_RENDER_TAIL, _NEW_RENDER_TAIL)
     html = _replace_once(html, _OLD_BOOT, _NEW_BOOT)
+    for old, new in _EMPTY_UI_REPLACEMENTS:
+        html = _replace_once(html, old, new)
     return html
 
 
