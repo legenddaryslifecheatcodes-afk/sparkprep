@@ -136,6 +136,24 @@ def is_test_email(email: str) -> bool:
     return any(local.startswith(hint) or hint in local for hint in TEST_LOCAL_HINTS)
 
 
+# The owner's own accounts never count as outside users. The admin account comes from ADMIN_EMAIL; these three
+# Legenddary Outlook accounts are the owner's accounts too.
+OWNER_EMAILS = (
+    "legenddarybusiness@outlook.coom",
+    "legenddaryuniverse@outlook.coom",
+    "legenddarytools@outlook.com",
+)
+
+
+def is_owner_email(email: str, admin_email: str | None = None) -> bool:
+    """True for the owner's own accounts: the admin account and the Legenddary Outlook accounts."""
+    value = (email or "").strip().lower()
+    if not value:
+        return False
+    admin = (admin_email if admin_email is not None else os.environ.get("ADMIN_EMAIL") or "").strip().lower()
+    return value in OWNER_EMAILS or (bool(admin) and value == admin)
+
+
 def is_test_lead(lead: dict) -> bool:
     if not isinstance(lead, dict):
         return False
@@ -221,143 +239,4 @@ def build_router(*, db, require_admin, client_ip, admin_email=None) -> APIRouter
         wd = bool(body.get("wd"))
         owner = owner_from_headers(h, current_admin())
         second_brain = is_second_brain(ua, h)
-        kind = visitor_kind(ua, wd, owner=owner, second_brain=second_brain)
-        now = datetime.now(timezone.utc)
-        day = _today(now)
-        event = re.sub(r"[^a-z0-9_-]", "", str(body.get("e") or "pageview").lower())[:40] or "pageview"
-        ref = str(body.get("r") or "")[:300]
-        source, source_kind = classify_source(ref, str(body.get("us") or ""))
-        bot = is_bot(ua, wd)
-        host = (str(body.get("h") or "")[:80]).lower()
-        path = _clean_path(str(body.get("p") or "/"))
-        if host and host not in SITE_HOSTS and not host.endswith(".pages.dev"):
-            path = host.split(".")[0] + ":" + path   # topic subdomain sites, e.g. sparkpreplandingfix:/
-        doc = {
-            "day": day, "at": now.isoformat(), "event": event, "path": path,
-            "host": host, "source": source, "source_kind": source_kind,
-            "ref_host": (urlparse(ref).hostname or "")[:80], "campaign": str(body.get("uc") or "")[:60],
-            "visitor": visitor_id(ip, ua, day), "bot": bot, "bot_name": bot_name(ua) if bot else "",
-            "visitor_kind": kind, "request_id": str(getattr(request.state, "sp_request_id", "") or ""),
-            "device": device(ua), "country": (request.headers.get("cf-ipcountry") or "")[:2].upper(),
-            "label": str(body.get("l") or "")[:80],
-        }
-        await db.pageviews.insert_one(doc)
-        return {"ok": True}
-
-    @router.get("/admin/traffic")
-    async def traffic_stats(days: int = 7, _: dict = Depends(require_admin)):
-        days = max(1, min(int(days), MAX_DAYS))
-        now = datetime.now(timezone.utc)
-        day_list = [_today(now - timedelta(days=i)) for i in range(days - 1, -1, -1)]
-        docs = []
-        for d in day_list:
-            async for doc in db.pageviews.find({"day": d}):
-                doc.pop("_id", None)
-                docs.append(doc)
-        return await summarize(db, docs, day_list, now, admin_email=current_admin())
-
-    @router.post("/admin/traffic/mark-owner")
-    async def mark_owner_visits(payload: dict = Body(default={}), _: dict = Depends(require_admin)):
-        """Owner-only cleanup: mark known owner/internal visitor hashes so they never count as real traffic."""
-        raw = payload.get("visitor_ids") if isinstance(payload, dict) else []
-        ids = sorted({str(v).strip()[:64] for v in (raw or []) if str(v).strip()})[:200]
-        if not ids:
-            raise HTTPException(400, "visitor_ids is required")
-        reason = str((payload or {}).get("reason") or "owner visit")[:160]
-        update = {"$set": {"visitor_kind": "owner", "excluded": True, "exclude_reason": "owner",
-                           "owner_marked_at": datetime.now(timezone.utc).isoformat(), "owner_marked_reason": reason}}
-        pv = await db.pageviews.update_many({"visitor": {"$in": ids}}, update)
-        trouble = await db.site_trouble.update_many({"visitor": {"$in": ids}}, update)
-        return {"ok": True, "visitor_ids": ids, "pageviews_marked": int(getattr(pv, "modified_count", 0)),
-                "trouble_marked": int(getattr(trouble, "modified_count", 0))}
-
-    import password_reset
-    router.include_router(password_reset.build_router(db=db, require_admin=require_admin))
-    password_reset.hook_server_errors(db)
-
-    return router
-
-
-async def summarize(db, docs, day_list, now, admin_email=""):
-    admin = (admin_email or "").strip().lower()
-
-    def kind(d):
-        return d.get("visitor_kind") or ("bot" if d.get("bot") else "real_user")
-
-    def real(d):
-        return kind(d) == "real_user" and not d.get("excluded")
-
-    humans = [d for d in docs if real(d)]
-    bots = [d for d in docs if kind(d) in ("bot", "crawler")]
-    views = [d for d in humans if d.get("event") == "pageview"]
-    by_kind = {}
-    for name in ("real_user", "owner", "second_brain", "crawler", "bot"):
-        if name == "real_user":
-            rows = [d for d in docs if real(d) and d.get("event") == "pageview"]
-        else:
-            rows = [d for d in docs if kind(d) == name and d.get("event") == "pageview"]
-        by_kind[name] = {"visitors": len({(d["day"], d["visitor"]) for d in rows}), "page_views": len(rows)}
-    per_day = {d: {"day": d, "visitors": set(), "views": 0, "bots": 0} for d in day_list}
-    for d in views:
-        row = per_day.get(d["day"])
-        if row:
-            row["views"] += 1
-            row["visitors"].add(d["visitor"])
-    for d in bots:
-        if d["day"] in per_day and d.get("event") == "pageview":
-            per_day[d["day"]]["bots"] += 1
-    series = [{"day": r["day"], "visitors": len(r["visitors"]), "views": r["views"], "bots": r["bots"]} for r in per_day.values()]
-
-    # A "visit" = one visitor's first page that day; that's where their source is known.
-    first = {}
-    for d in sorted(views, key=lambda x: x["at"]):
-        key = (d["day"], d["visitor"])
-        if key not in first and d.get("source_kind") != "Internal":
-            first[key] = d
-    landing = Counter(d["path"] for d in first.values())
-    sources = Counter(d["source"] for d in first.values())
-    kinds = Counter(d["source_kind"] for d in first.values())
-    five_min_ago = (now - timedelta(minutes=5)).isoformat()
-
-    events = Counter((d["event"], d.get("label") or "") for d in humans if d.get("event") != "pageview")
-    start = day_list[0]
-    signups, free_audits, emails = 0, 0, Counter()
-    async for u in db.users.find({}):
-        email = (u.get("email") or "").strip().lower()
-        if u.get("is_guest") or is_test_email(email) or (admin and email == admin):
-            continue
-        if str(u.get("created_at", ""))[:10] >= start:
-            signups += 1
-    async for c in db.free_audit_claims.find({}):
-        if is_test_email(c.get("email") or c.get("claimed_email") or ""):
-            continue
-        if str(c.get("claimed_at", ""))[:10] >= start:
-            free_audits += 1
-    async for lead in db.leads.find({}):
-        if is_test_email(lead.get("email") or ""):
-            continue
-        if str(lead.get("first_seen", ""))[:10] >= start:
-            emails[(lead.get("sources") or ["unknown"])[0]] += 1
-
-    recent = sorted(views, key=lambda x: x["at"], reverse=True)[:40]
-    return {
-        "days": len(day_list), "from": day_list[0], "to": day_list[-1],
-        "totals": {
-            "visitors": sum(s["visitors"] for s in series), "page_views": len(views), "bot_views": sum(s["bots"] for s in series),
-            "live_now": len({d["visitor"] for d in views if d["at"] >= five_min_ago}),
-            "signups": signups, "free_audits_claimed": free_audits, "emails_collected": sum(emails.values()),
-        },
-        "by_kind": by_kind,
-        "by_day": series,
-        "top_pages": Counter(d["path"] for d in views).most_common(25),
-        "landing_pages": landing.most_common(15),
-        "sources": sources.most_common(20),
-        "source_kinds": kinds.most_common(),
-        "devices": Counter(d["device"] for d in first.values()).most_common(),
-        "countries": Counter(d.get("country") or "?" for d in first.values()).most_common(10),
-        "bots": Counter(d.get("bot_name") or "Other bot" for d in bots).most_common(10),
-        "events": [{"event": e, "label": l, "count": n} for (e, l), n in events.most_common(20)],
-        "emails_by_source": emails.most_common(),
-        "recent": [{"at": d["at"], "path": d["path"], "source": d["source"] or "(clicked within site)",
-                    "device": d["device"], "country": d.get("country", "")} for d in recent],
-    }
+        ¥¹€ôÙ¥Í¥Ñ½É}­¥¹¡Õ„°Ý°½Ý¹•Èõ½Ý¹•È°Í•½¹‘}‰É…¥¸õÍ•½¹‘}‰É…¥¸¤(€€€€€€€¹½Ü€ô‘…Ñ•Ñ¥µ”¹¹½Ü¡Ñ¥µ•é½¹”¹ÕÑŒ¤(€€€€€€€‘…ä€ô}Ñ½‘…ä¡¹½Ü¤(€€€€€€€•Ù•¹Ð€ôÉ”¹ÍÕˆ¡È‰my„µèÀ´å|µtˆ°€ˆˆ°ÍÑÈ¡‰½‘ä¹•Ð ‰”ˆ¤½È€‰Á…•Ù¥•Üˆ¤¹±½Ý•È ¤¥lèÐÁt½È€‰Á…•Ù¥•Üˆ(€€€€€€€É•˜€ôÍÑÈ¡‰½‘ä¹•Ð ‰Èˆ¤½È€ˆˆ¥lèÌÀÁt(€€€€€€€Í½ÕÉ”°Í½ÕÉ•}­¥¹€ô±…ÍÍ¥™å}Í½ÕÉ”¡É•˜°ÍÑÈ¡‰½‘ä¹•Ð ‰ÕÌˆ¤½È€ˆˆ¤¤(€€€€€€€‰½Ð€ô¥Í}‰½Ð¡Õ„°Ý¤(€€€€€€€¡½ÍÐ€ô€¡ÍÑÈ¡‰½‘ä¹•Ð ‰ ˆ¤½È€ˆˆ¥lèàÁt¤¹±½Ý•È ¤(€€€€€€€Á…Ñ €ô}±•…¹}Á…Ñ ¡ÍÑÈ¡‰½‘ä¹•Ð ‰Àˆ¤½È€ˆ¼ˆ¤¤(€€€€€€€¥˜¡½ÍÐ…¹¡½ÍÐ¹½Ð¥¸M%Q}!=MQL…¹¹½Ð¡½ÍÐ¹•¹‘ÍÝ¥Ñ  ˆ¹Á…•Ì¹‘•Øˆ¤è(€€€€€€€€€€€Á…Ñ €ô¡½ÍÐ¹ÍÁ±¥Ð ˆ¸ˆ¥lÁt€¬€ˆèˆ€¬Á…Ñ €€€ŒÑ½Á¥ŒÍÕ‰‘½µ…¥¸Í¥Ñ•Ì°”¹œ¸ÍÁ…É­ÁÉ•Á±…¹‘¥¹™¥àè¼(€€€€€€€‘½Œ€ôì(€€€€€€€€€€€€‰‘…äˆè‘…ä°€‰…Ðˆè¹½Ü¹¥Í½™½Éµ…Ð ¤°€‰•Ù•¹Ðˆè•Ù•¹Ð°€‰Á…Ñ ˆèÁ…Ñ °(€€€€€€€€€€€€‰¡½ÍÐˆè¡½ÍÐ°€‰Í½ÕÉ”ˆèÍ½ÕÉ”°€‰Í½ÕÉ•}­¥¹ˆèÍ½ÕÉ•}­¥¹°(€€€€€€€€€€€€‰É•™}¡½ÍÐˆè€¡ÕÉ±Á…ÉÍ”¡É•˜¤¹¡½ÍÑ¹…µ”½È€ˆˆ¥lèàÁt°€‰…µÁ…¥¸ˆèÍÑÈ¡‰½‘ä¹•Ð ‰ÕŒˆ¤½È€ˆˆ¥lèØÁt°(€€€€€€€€€€€€‰Ù¥Í¥Ñ½ÈˆèÙ¥Í¥Ñ½É}¥¡¥À°Õ„°‘…ä¤°€‰‰½Ðˆè‰½Ð°€‰‰½Ñ}¹…µ”ˆè‰½Ñ}¹…µ”¡Õ„¤¥˜‰½Ð•±Í”€ˆˆ°(€€€€€€€€€€€€‰Ù¥Í¥Ñ½É}­¥¹ˆè­¥¹°€‰É•ÅÕ•ÍÑ}¥ˆèÍÑÈ¡•Ñ…ÑÑÈ¡É•ÅÕ•ÍÐ¹ÍÑ…Ñ”°€‰ÍÁ}É•ÅÕ•ÍÑ}¥ˆ°€ˆˆ¤½È€ˆˆ¤°(€€€€€€€€€€€€‰‘•Ù¥”ˆè‘•Ù¥”¡Õ„¤°€‰½Õ¹ÑÉäˆè€¡É•ÅÕ•ÍÐ¹¡•…‘•ÉÌ¹•Ð ‰˜µ¥Á½Õ¹ÑÉäˆ¤½È€ˆˆ¥lèÉt¹ÕÁÁ•È ¤°(€€€€€€€€€€€€‰±…‰•°ˆèÍÑÈ¡‰½‘ä¹•Ð ‰°ˆ¤½È€ˆˆ¥lèàÁt°(€€€€€€€ô(€€€€€€€…Ý…¥Ð‘ˆ¹Á…•Ù¥•ÝÌ¹¥¹Í•ÉÑ}½¹”¡‘½Œ¤(€€€€€€€É•ÑÕÉ¸ì‰½¬ˆèQÉÕ•ô((€€€É½ÕÑ•È¹•Ð ˆ½…‘µ¥¸½ÑÉ…™™¥Œˆ¤(€€€…Íå¹Œ‘•˜ÑÉ…™™¥}ÍÑ…ÑÌ¡‘…åÌè¥¹Ð€ô€Ü°|è‘¥Ð€ô•Á•¹‘Ì¡É•ÅÕ¥É•}…‘µ¥¸¤¤è(€€€€€€€‘…åÌ€ôµ…à Ä°µ¥¸¡¥¹Ð¡‘…åÌ¤°5a}eL¤¤(€€€€€€€¹½Ü€ô‘…Ñ•Ñ¥µ”¹¹½Ü¡Ñ¥µ•é½¹”¹ÕÑŒ¤(€€€€€€€‘…å}±¥ÍÐ€ôm}Ñ½‘…ä¡¹½Ü€´Ñ¥µ•‘•±Ñ„¡‘…åÌõ¤¤¤™½È¤¥¸É…¹”¡‘…åÌ€´€Ä°€´Ä°€´Ä¥t(€€€€€€€‘½Ì€ômt(€€€€€€€™½È¥¸‘…å}±¥ÍÐè(€€€€€€€€€€€…Íå¹Œ™½È‘½Œ¥¸‘ˆ¹Á…•Ù¥•ÝÌ¹™¥¹¡ì‰‘…äˆè‘ô¤è(€€€€€€€€€€€€€€€‘½Œ¹Á½À ‰}¥ˆ°9½¹”¤(€€€€€€€€€€€€€€€‘½Ì¹…ÁÁ•¹¡‘½Œ¤(€€€€€€€É•ÑÕÉ¸…Ý…¥ÐÍÕµµ…É¥é”¡‘ˆ°‘½Ì°‘…å}±¥ÍÐ°¹½Ü°…‘µ¥¹}•µ…¥°õÕÉÉ•¹Ñ}…‘µ¥¸ ¤¤((€€€É½ÕÑ•È¹Á½ÍÐ ˆ½…‘µ¥¸½ÑÉ…™™¥Œ½µ…É¬µ½Ý¹•Èˆ¤(€€€…Íå¹Œ‘•˜µ…É­}½Ý¹•É}Ù¥Í¥ÑÌ¡Á…å±½…è‘¥Ð€ô	½‘ä¡‘•™…Õ±Ðõíô¤°|è‘¥Ð€ô•Á•¹‘Ì¡É•ÅÕ¥É•}…‘µ¥¸¤¤è(€€€€€€€€ˆˆ‰=Ý¹•Èµ½¹±ä±•…¹ÕÀèµ…É¬­¹½Ý¸½Ý¹•È½¥¹Ñ•É¹…°Ù¥Í¥Ñ½È¡…Í¡•ÌÍ¼Ñ¡•ä¹•Ù•È½Õ¹Ð…ÌÉ•…°ÑÉ…™™¥Œ¸ˆˆˆ(€€€€€€€É…Ü€ôÁ…å±½…¹•Ð ‰Ù¥Í¥Ñ½É}¥‘Ìˆ¤¥˜¥Í¥¹ÍÑ…¹”¡Á…å±½…°‘¥Ð¤•±Í”mt(€€€€€€€¥‘Ì€ôÍ½ÉÑ•¡íÍÑÈ¡Ø¤¹ÍÑÉ¥À ¥lèØÑt™½ÈØ¥¸€¡É…Ü½Èmt¤¥˜ÍÑÈ¡Ø¤¹ÍÑÉ¥À ¥ô¥lèÈÀÁt(€€€€€€€¥˜¹½Ð¥‘Ìè(€€€€€€€€€€€É…¥Í”!QQAá•ÁÑ¥½¸ ÐÀÀ°€‰Ù¥Í¥Ñ½É}¥‘Ì¥ÌÉ•ÅÕ¥É•ˆ¤(€€€€€€€É•…Í½¸€ôÍÑÈ ¡Á…å±½…½Èíô¤¹•Ð ‰É•…Í½¸ˆ¤½È€‰½Ý¹•ÈÙ¥Í¥Ðˆ¥lèÄØÁt(€€€€€€€ÕÁ‘…Ñ”€ôìˆ‘Í•Ðˆèì‰Ù¥Í¥Ñ½É}­¥¹ˆè€‰½Ý¹•Èˆ°€‰•á±Õ‘•ˆèQÉÕ”°€‰•á±Õ‘•}É•…Í½¸ˆè€‰½Ý¹•Èˆ°(€€€€€€€€€€€€€€€€€€€€€€€€€€€‰½Ý¹•É}µ…É­•‘}…Ðˆè‘…Ñ•Ñ¥µ”¹¹½Ü¡Ñ¥µ•é½¹”¹ÕÑŒ¤¹¥Í½™½Éµ…Ð ¤°€‰½Ý¹•É}µ…É­•‘}É•…Í½¸ˆèÉ•…Í½¹õô(€€€€€€€ÁØ€ô…Ý…¥Ð‘ˆ¹Á…•Ù¥•ÝÌ¹ÕÁ‘…Ñ•}µ…¹ä¡ì‰Ù¥Í¥Ñ½Èˆèìˆ‘¥¸ˆè¥‘Íõô°ÕÁ‘…Ñ”¤(€€€€€€€ÑÉ½Õ‰±”€ô…Ý…¥Ð‘ˆ¹Í¥Ñ•}ÑÉ½Õ‰±”¹ÕÁ‘…Ñ•}µ…¹ä¡ì‰Ù¥Í¥Ñ½Èˆèìˆ‘¥¸ˆè¥‘Íõô°ÕÁ‘…Ñ”¤(€€€€€€€É•ÑÕÉ¸ì‰½¬ˆèQÉÕ”°€‰Ù¥Í¥Ñ½É}¥‘Ìˆè¥‘Ì°€‰Á…•Ù¥•ÝÍ}µ…É­•ˆè¥¹Ð¡•Ñ…ÑÑÈ¡ÁØ°€‰µ½‘¥™¥•‘}½Õ¹Ðˆ°€À¤¤°(€€€€€€€€€€€€€€€€‰ÑÉ½Õ‰±•}µ…É­•ˆè¥¹Ð¡•Ñ…ÑÑÈ¡ÑÉ½Õ‰±”°€‰µ½‘¥™¥•‘}½Õ¹Ðˆ°€À¤¥ô((€€€¥µÁ½ÉÐÁ…ÍÍÝ½É‘}É•Í•Ð(€€€É½ÕÑ•È¹¥¹±Õ‘•}É½ÕÑ•È¡Á…ÍÍÝ½É‘}É•Í•Ð¹‰Õ¥±‘}É½ÕÑ•È¡‘ˆõ‘ˆ°É•ÅÕ¥É•}…‘µ¥¸õÉ•ÅÕ¥É•}…‘µ¥¸¤¤(€€€Á…ÍÍÝ½É‘}É•Í•Ð¹¡½½­}Í•ÉÙ•É}•ÉÉ½ÉÌ¡‘ˆ¤((€€€É•ÑÕÉ¸É½ÕÑ•È(()…Íå¹Œ‘•˜ÍÕµµ…É¥é”¡‘ˆ°‘½Ì°‘…å}±¥ÍÐ°¹½Ü°…‘µ¥¹}•µ…¥°ôˆˆ¤è(€€€…‘µ¥¸€ô€¡…‘µ¥¹}•µ…¥°½È€ˆˆ¤¹ÍÑÉ¥À ¤¹±½Ý•È ¤((€€€‘•˜­¥¹¡¤è(€€€€€€€É•ÑÕÉ¸¹•Ð ‰Ù¥Í¥Ñ½É}­¥¹ˆ¤½È€ ‰‰½Ðˆ¥˜¹•Ð ‰‰½Ðˆ¤•±Í”€‰É•…±}ÕÍ•Èˆ¤((€€€‘•˜É•…°¡¤è(€€€€€€€É•ÑÕÉ¸­¥¹¡¤€ôô€‰É•…±}ÕÍ•Èˆ…¹¹½Ð¹•Ð ‰•á±Õ‘•ˆ¤((€€€¡Õµ…¹Ì€ôm™½È¥¸‘½Ì¥˜É•…°¡¥t(€€€‰½ÑÌ€ôm™½È¥¸‘½Ì¥˜­¥¹¡¤¥¸€ ‰‰½Ðˆ°€‰É…Ý±•Èˆ¥t(€€€Ù¥•ÝÌ€ôm™½È¥¸¡Õµ…¹Ì¥˜¹•Ð ‰•Ù•¹Ðˆ¤€ôô€‰Á…•Ù¥•Ü‰t(€€€‰å}­¥¹€ôíô(€€€™½È¹…µ”¥¸€‰É•…±}ÕÍ•Èˆ°€‰½Ý¹•Èˆ°€‰Í•½¹‘}‰É…¥¸ˆ°€‰É…Ý±•Èˆ°€‰‰½Ðˆè(€€€€€€€¥˜¹…µ”€ôô€‰É•…±}ÕÍ•Èˆè(€€€€€€€€€€€É½ÝÌ€ôm™½È¥¸‘½Ì¥˜É•…°¡¤…¹¹•Ð ‰•Ù•¹Ðˆ¤€ôô€‰Á…•Ù¥•Ü‰t(€€€€€€€•±Í”è(€€€€€€€€€€€É½ÝÌ€ôm™½È¥¸‘½Ì¥˜­¥¹¡¤€ôô¹…µ”…¹¹•Ð ‰•Ù•¹Ðˆ¤€ôô€‰Á…•Ù¥•Ü‰t(€€€€€€€‰å}­¥¹‘m¹…µ•t€ôì‰Ù¥Í¥Ñ½ÉÌˆè±•¸¡ì¡‘l‰‘…ä‰t°‘l‰Ù¥Í¥Ñ½È‰t¤™½È¥¸É½ÝÍô¤°€‰Á…•}Ù¥•ÝÌˆè±•¸¡É½ÝÌ¥ô(€€€Á•É}‘…ä€ôíèì‰‘…äˆè°€‰Ù¥Í¥Ñ½ÉÌˆèÍ•Ð ¤°€‰Ù¥•ÝÌˆè€À°€‰‰½ÑÌˆè€Áô™½È¥¸‘…å}±¥ÍÑô(€€€™½È¥¸Ù¥•ÝÌè(€€€€€€€É½Ü€ôÁ•É}‘…ä¹•Ð¡‘l‰‘…ä‰t¤(€€€€€€€¥˜É½Üè(€€€€€€€€€€€É½Ýl‰Ù¥•ÝÌ‰t€¬ô€Ä(€€€€€€€€€€€É½Ýl‰Ù¥Í¥Ñ½ÉÌ‰t¹…‘¡‘l‰Ù¥Í¥Ñ½È‰t¤(€€€™½È¥¸‰½ÑÌè(€€€€€€€¥˜‘l‰‘…ä‰t¥¸Á•É}‘…ä…¹¹•Ð ‰•Ù•¹Ðˆ¤€ôô€‰Á…•Ù¥•Üˆè(€€€€€€€€€€€Á•É}‘…åm‘l‰‘…ä‰ul‰‰½ÑÌ‰t€¬ô€Ä(€€€Í•É¥•Ì€ômì‰‘…äˆèÉl‰‘…ä‰t°€‰Ù¥Í¥Ñ½ÉÌˆè±•¸¡Él‰Ù¥Í¥Ñ½ÉÌ‰t¤°€‰Ù¥•ÝÌˆèÉl‰Ù¥•ÝÌ‰t°€‰‰½ÑÌˆèÉl‰‰½ÑÌ‰uô™½ÈÈ¥¸Á•É}‘…ä¹Ù…±Õ•Ì ¥t((€€€€Œ€‰Ù¥Í¥Ðˆ€ô½¹”Ù¥Í¥Ñ½ÈÌ™¥ÉÍÐÁ…”Ñ¡…Ð‘…äìÑ¡…ÐÌÝ¡•É”Ñ¡•¥ÈÍ½ÕÉ”¥Ì­¹½Ý¸¸(€€€™¥ÉÍÐ€ôíô(€€€™½È¥¸Í½ÉÑ•¡Ù¥•ÝÌ°­•äõ±…µ‰‘„àèál‰…Ð‰t¤è(€€€€€€€­•ä€ô€¡‘l‰‘…ä‰t°‘l‰Ù¥Í¥Ñ½È‰t¤(€€€€€€€¥˜­•ä¹½Ð¥¸™¥ÉÍÐ…¹¹•Ð ‰Í½ÕÉ•}­¥¹ˆ¤€„ô€‰%¹Ñ•É¹…°ˆè(€€€€€€€€€€€™¥ÉÍÑm­•åt€ô(€€€±…¹‘¥¹œ€ô½Õ¹Ñ•È¡‘l‰Á…Ñ ‰t™½È¥¸™¥ÉÍÐ¹Ù…±Õ•Ì ¤¤(€€€Í½ÕÉ•Ì€ô½Õ¹Ñ•È¡‘l‰Í½ÕÉ”‰t™½È¥¸™¥ÉÍÐ¹Ù…±Õ•Ì ¤¤(€€€­¥¹‘Ì€ô½Õ¹Ñ•È¡‘l‰Í½ÕÉ•}­¥¹‰t™½È¥¸™¥ÉÍÐ¹Ù…±Õ•Ì ¤¤(€€€™¥Ù•}µ¥¹}…¼€ô€¡¹½Ü€´Ñ¥µ•‘•±Ñ„¡µ¥¹ÕÑ•ÌôÔ¤¤¹¥Í½™½Éµ…Ð ¤((€€€•Ù•¹ÑÌ€ô½Õ¹Ñ•È ¡‘l‰•Ù•¹Ð‰t°¹•Ð ‰±…‰•°ˆ¤½È€ˆˆ¤™½È¥¸¡Õµ…¹Ì¥˜¹•Ð ‰•Ù•¹Ðˆ¤€„ô€‰Á…•Ù¥•Üˆ¤(€€€ÍÑ…ÉÐ€ô‘…å}±¥ÍÑlÁt(€€€Í¥¹ÕÁÌ°™É••}…Õ‘¥ÑÌ°•µ…¥±Ì€ô€À°€À°½Õ¹Ñ•È ¤(€€€…Íå¹Œ™½ÈÔ¥¸‘ˆ¹ÕÍ•ÉÌ¹™¥¹¡íô¤è(€€€€€€€•µ…¥°€ô€¡Ô¹•Ð ‰•µ…¥°ˆ¤½È€ˆˆ¤¹ÍÑÉ¥À ¤¹±½Ý•È ¤(€€€€€€€¥˜Ô¹•Ð ‰¥Í}Õ•ÍÐˆ¤½È¥Í}Ñ•ÍÑ}•µ…¥°¡•µ…¥°¤½È€¡…‘µ¥¸…¹•µ…¥°€ôô…‘µ¥¸¤è(€€€€€€€€€€€½¹Ñ¥¹Õ”(€€€€€€€¥˜ÍÑÈ¡Ô¹•Ð ‰É•…Ñ•‘}…Ðˆ°€ˆˆ¤¥lèÄÁt€øôÍÑ…ÉÐè(€€€€€€€€€€€Í¥¹ÕÁÌ€¬ô€Ä(€€€…Íå¹Œ™½ÈŒ¥¸‘ˆ¹™É••}…Õ‘¥Ñ}±…¥µÌ¹™¥¹¡íô¤è(€€€€€€€¥˜¥Í}Ñ•ÍÑ}•µ…¥°¡Œ¹•Ð ‰•µ…¥°ˆ¤½ÈŒ¹•Ð ‰±…¥µ•‘}•µ…¥°ˆ¤½È€ˆˆ¤è(€€€€€€€€€€€½¹Ñ¥¹Õ”(€€€€€€€¥˜ÍÑÈ¡Œ¹•Ð ‰±…¥µ•‘}…Ðˆ°€ˆˆ¤¥lèÄÁt€øôÍÑ…ÉÐè(€€€€€€€€€€€™É••}…Õ‘¥ÑÌ€¬ô€Ä(€€€…Íå¹Œ™½È±•…¥¸‘ˆ¹±•…‘Ì¹™¥¹¡íô¤è(€€€€€€€¥˜¥Í}Ñ•ÍÑ}•µ…¥°¡±•…¹•Ð ‰•µ…¥°ˆ¤½È€ˆˆ¤è(€€€€€€€€€€€½¹Ñ¥¹Õ”(€€€€€€€¥˜ÍÑÈ¡±•…¹•Ð ‰™¥ÉÍÑ}Í••¸ˆ°€ˆˆ¤¥lèÄÁt€øôÍÑ…ÉÐè(€€€€€€€€€€€•µ…¥±Íl¡±•…¹•Ð ‰Í½ÕÉ•Ìˆ¤½Èl‰Õ¹­¹½Ý¸‰t¥lÁut€¬ô€Ä((€€€É••¹Ð€ôÍ½ÉÑ•¡Ù¥•ÝÌ°­•äõ±…µ‰‘„àèál‰…Ð‰t°É•Ù•ÉÍ”õQÉÕ”¥lèÐÁt(€€€É•ÑÕÉ¸ì(€€€€€€€€‰‘…åÌˆè±•¸¡‘…å}±¥ÍÐ¤°€‰™É½´ˆè‘…å}±¥ÍÑlÁt°€‰Ñ¼ˆè‘…å}±¥ÍÑl´Åt°(€€€€€€€€‰Ñ½Ñ…±Ìˆèì(€€€€€€€€€€€€‰Ù¥Í¥Ñ½ÉÌˆèÍÕ´¡Íl‰Ù¥Í¥Ñ½ÉÌ‰t™½ÈÌ¥¸Í•É¥•Ì¤°€‰Á…•}Ù¥•ÝÌˆè±•¸¡Ù¥•ÝÌ¤°€‰‰½Ñ}Ù¥•ÝÌˆèÍÕ´¡Íl‰‰½ÑÌ‰t™½ÈÌ¥¸Í•É¥•Ì¤°(€€€€€€€€€€€€‰±¥Ù•}¹½Üˆè±•¸¡í‘l‰Ù¥Í¥Ñ½È‰t™½È¥¸Ù¥•ÝÌ¥˜‘l‰…Ð‰t€øô™¥Ù•}µ¥¹}…½ô¤°(€€€€€€€€€€€€‰Í¥¹ÕÁÌˆèÍ¥¹ÕÁÌ°€‰™É••}…Õ‘¥ÑÍ}±…¥µ•ˆè™É••}…Õ‘¥ÑÌ°€‰•µ…¥±Í}½±±•Ñ•ˆèÍÕ´¡•µ…¥±Ì¹Ù…±Õ•Ì ¤¤°(€€€€€€€ô°(€€€€€€€€‰‰å}­¥¹ˆè‰å}­¥¹°(€€€€€€€€‰‰å}‘…äˆèÍ•É¥•Ì°(€€€€€€€€‰Ñ½Á}Á…•Ìˆè½Õ¹Ñ•È¡‘l‰Á…Ñ ‰t™½È¥¸Ù¥•ÝÌ¤¹µ½ÍÑ}½µµ½¸ ÈÔ¤°(€€€€€€€€‰±…¹‘¥¹}Á…•Ìˆè±…¹‘¥¹œ¹µ½ÍÑ}½µµ½¸ ÄÔ¤°(€€€€€€€€‰Í½ÕÉ•ÌˆèÍ½ÕÉ•Ì¹µ½ÍÑ}½µµ½¸ ÈÀ¤°(€€€€€€€€‰Í½ÕÉ•}­¥¹‘Ìˆè­¥¹‘Ì¹µ½ÍÑ}½µµ½¸ ¤°(€€€€€€€€‰‘•Ù¥•Ìˆè½Õ¹Ñ•È¡‘l‰‘•Ù¥”‰t™½È¥¸™¥ÉÍÐ¹Ù…±Õ•Ì ¤¤¹µ½ÍÑ}½µµ½¸ ¤°(€€€€€€€€‰½Õ¹ÑÉ¥•Ìˆè½Õ¹Ñ•È¡¹•Ð ‰½Õ¹ÑÉäˆ¤½È€ˆüˆ™½È¥¸™¥ÉÍÐ¹Ù…±Õ•Ì ¤¤¹µ½ÍÑ}½µµ½¸ ÄÀ¤°(€€€€€€€€‰‰½ÑÌˆè½Õ¹Ñ•È¡¹•Ð ‰‰½Ñ}¹…µ”ˆ¤½È€‰=Ñ¡•È‰½Ðˆ™½È¥¸‰½ÑÌ¤¹µ½ÍÑ}½µµ½¸ ÄÀ¤°(€€€€€€€€‰•Ù•¹ÑÌˆèmì‰•Ù•¹Ðˆè”°€‰±…‰•°ˆè°°€‰½Õ¹Ðˆè¹ô™½È€¡”°°¤°¸¥¸•Ù•¹ÑÌ¹µ½ÍÑ}½µµ½¸ ÈÀ¥t°(€€€€€€€€‰•µ…¥±Í}‰å}Í½ÕÉ”ˆè•µ…¥±Ì¹µ½ÍÑ}½µµ½¸ ¤°(€€€€€€€€‰É••¹Ðˆèmì‰…Ðˆè‘l‰…Ð‰t°€‰Á…Ñ ˆè‘l‰Á…Ñ ‰t°€‰Í½ÕÉ”ˆè‘l‰Í½ÕÉ”‰t½È€ˆ¡±¥­•Ý¥Ñ¡¥¸Í¥Ñ”¤ˆ°(€€€€€€€€€€€€€€€€€€€€‰‘•Ù¥”ˆè‘l‰‘•Ù¥”‰t°€‰½Õ¹ÑÉäˆè¹•Ð ‰½Õ¹ÑÉäˆ°€ˆˆ¥ô™½È¥¸É••¹Ñt°(€€€ô(
