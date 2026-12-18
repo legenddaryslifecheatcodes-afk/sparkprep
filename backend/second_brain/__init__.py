@@ -13,6 +13,7 @@ from . import social_archive as _social_archive
 _social_archive.apply_dashboard()
 from . import brain_lite as _brain_lite
 _brain_lite.apply_dashboard()
+_brain_lite.apply_core_context()
 from .api import build_router as _build_router
 from .brain_lite_api import build_brain_lite_router
 from .seo_api import build_seo_router

@@ -362,7 +362,34 @@ async def _save_delivery(db, delivery: dict) -> None:
         logger.warning("second_brain delivery log failed: %s", exc)
 
 
-# ----------------------------------------------------------------------------- dashboard text
+# ----------------------------------------------------------------------------- context and dashboard text
+
+
+CORE_MODEL_CONTEXT = (
+    "All 20 LSF positions are empty; no manager or staff agent runs. Brain-lite is a read-only helper: "
+    "it can make one real model call with the saved Groq key, write a read-only Good, Bad and Ugly report "
+    "from real aggregate site numbers, and email it to the owner with the saved mail sender. Brain-lite "
+    "changes no site record and writes no outreach, public content or social posts."
+)
+
+
+def apply_core_context() -> None:
+    """Keep the company model context in core._build_context in line with Brain-lite."""
+    from . import core as _core
+
+    if getattr(_core, "_brain_lite_context_patched", False):
+        return
+    original = _core._build_context
+
+    async def build_context(db, cycle):
+        ctx = await original(db, cycle)
+        company = dict(ctx.get("company") or {})
+        company["model"] = CORE_MODEL_CONTEXT
+        ctx["company"] = company
+        return ctx
+
+    _core._build_context = build_context
+    _core._brain_lite_context_patched = True
 
 
 def apply_dashboard() -> None:
