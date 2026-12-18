@@ -188,7 +188,6 @@ Return JSON in this exact shape:
   const trimmed = trimScriptToBudget(clean, input.duration);
   const notes: string[] = [];
   if (trimmed.trimmed) notes.push('I trimmed a few lines so the story fits the video length.');
-  if (!check.ok) notes.push('');
   return {
     script: { ...trimmed.script, source: 'idea' },
     engine: 'ai',
@@ -215,7 +214,7 @@ export async function generateScript(input: GenerateScriptInput): Promise<Script
         fallbackNote = 'The AI draft was not suitable, so I wrote the story with the built-in story writer instead.';
       } else {
         console.warn(`[script] AI writer failed, using built-in writer: ${(error as Error).message}`);
-        fallbackNote = 'The AI writer did not answer, so I wrote the story with the built-in story writer.';
+        fallbackNote = 'The AI writer did not answer, so I wrote the story with the built-in writer.';
       }
     }
   }
