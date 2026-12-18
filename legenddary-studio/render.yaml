@@ -1,0 +1,24 @@
+# Render Blueprint for Legenddary Studio.
+# Docker web service with a persistent disk for the SQLite database and MP4 files.
+# Add DEEPGRAM_API_KEY / GOOGLE_GENERATIVE_AI_API_KEY as secret env vars in the dashboard.
+services:
+  - type: web
+    name: legenddary-studio
+    runtime: docker
+    plan: starter
+    healthCheckPath: /api/health
+    envVars:
+      - key: DATA_DIR
+        value: /app/data
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: GOOGLE_MODEL
+        value: gemini-2.5-flash
+      - key: DEEPGRAM_API_KEY
+        sync: false
+      - key: GOOGLE_GENERATIVE_AI_API_KEY
+        sync: false
+    disk:
+      name: studio-data
+      mountPath: /app/data
+      sizeGB: 5

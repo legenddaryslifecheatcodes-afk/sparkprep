@@ -1,0 +1,13 @@
+node_modules
+dist
+dist-server
+data
+_shots
+_probe.*
+_render_probe.ts
+*.log
+.git
+.gitignore
+.env
+.env.local
+.DS_Store
