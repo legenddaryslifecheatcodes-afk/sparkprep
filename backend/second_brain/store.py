@@ -6,11 +6,10 @@ All Second Brain collections start with "sb_".
 """
 from __future__ import annotations
 
-import secrets
 import uuid
 from datetime import datetime, timezone
 
-from .org import AGENTS
+from .org import ALL_POSITIONS
 
 
 def now_iso() -> str:
@@ -68,24 +67,83 @@ async def audit(db, actor: dict, action: str, target: str = "", allowed: bool = 
     })
 
 
+async def _purge_rule_agents_once(db) -> bool:
+    """Remove all records created by the removed rule-based agents, once.
+
+    Real site data (sb_leads contacts/signals, pageviews, users, payments,
+    free-check claims, social settings) is kept. Fake agent output and fake
+    lead classifications are removed.
+    """
+    marker = await get_doc(db, "sb_meta", "lsf_rule_agents_removed_v1")
+    if marker:
+        return False
+    # Remove all work and history created by rule-based agents.
+    for coll in (
+        "sb_findings", "sb_recommendations", "sb_strategies", "sb_handoffs",
+        "sb_public_content", "sb_reports", "sb_tasks", "sb_cycles", "sb_vault",
+        "sb_lead_events",
+    ):
+        try:
+            await getattr(db, coll).delete_many({})
+        except Exception:
+            pass
+    # Remove unsent rule-drafted outreach. Keep any real sent email record.
+    for row in await all_docs(db, "sb_outreach"):
+        if row.get("status") != "sent":
+            try:
+                await db.sb_outreach.delete_many({"id": row.get("id")})
+            except Exception:
+                pass
+        else:
+            await db.sb_outreach.update_one({"id": row.get("id")}, {"$set": {"agent_id": "legacy_rule_agent"}})
+    # Reset fake rule classifications; keep the real contact data and signals.
+    for lead in await all_docs(db, "sb_leads"):
+        await db.sb_leads.update_one({"id": lead.get("id")}, {"$set": {
+            "status": "new", "bucket": "unclassified", "score": 0, "tags": [], "reason": "",
+            "next_action": "", "assigned_to": None, "classified_cycle": "", "classified_by": "",
+            "updated_at": now_iso(),
+        }})
+    await insert(db, "sb_meta", {
+        "id": "lsf_rule_agents_removed_v1", "note": "Rule-based LSF agents removed; all positions are empty.",
+    })
+    return True
+
+
 async def ensure_agents(db) -> int:
-    """Create any missing agent rows (with a fresh key). Existing rows and keys are kept."""
-    existing = {a.get("id") for a in await all_docs(db, "sb_agents")}
-    added = 0
-    for a in AGENTS:
-        if a.id in existing:
-            continue
+    """Replace any legacy agent rows with 20 empty position rows plus empty overseer.
+
+    Every row has status "empty", no API key and no agent identity.
+    """
+    await _purge_rule_agents_once(db)
+    existing = await all_docs(db, "sb_agents")
+    wanted = {p.id: p for p in ALL_POSITIONS}
+    clean = (
+        len(existing) == len(wanted)
+        and all(
+            a.get("id") in wanted
+            and a.get("status") == "empty"
+            and not a.get("api_key")
+            and a.get("name") == "Open position"
+            for a in existing
+        )
+    )
+    if clean:
+        return 0
+    try:
+        await db.sb_agents.delete_many({})
+    except Exception:
+        pass
+    for p in ALL_POSITIONS:
         await db.sb_agents.insert_one({
-            "id": a.id,
-            "name": a.name,
-            "title": a.title,
-            "team": a.team,
-            "level": a.level,
-            "reports_to": a.reports_to,
-            "mission": a.mission,
-            "api_key": "sba_" + secrets.token_hex(24),
-            "status": "active",
+            "id": p.id,
+            "name": "Open position",
+            "title": p.title,
+            "team": p.team,
+            "level": p.level,
+            "reports_to": p.reports_to,
+            "mission": "",
+            "api_key": "",
+            "status": "empty",
             "created_at": now_iso(),
         })
-        added += 1
-    return added
+    return len(ALL_POSITIONS)

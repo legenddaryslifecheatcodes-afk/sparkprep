@@ -1,4 +1,7 @@
-"""SparkPrep Second Brain: 20 live AI agents + the Second Brain overseer.
+"""SparkPrep Second Brain: live site data with 20 EMPTY LSF positions.
+
+No rule-based agents exist and no agent runs. All LSF positions are empty until
+a real, tested agent system is built.
 
 Wired through brain_api.py (which server.py imports):
   - build_router(db, get_current_user, is_admin_user) -> mounted under /api/second-brain
@@ -19,18 +22,18 @@ from .orchestrator import (
     start_scheduler,
     stop_scheduler,
 )
-from .org import AGENTS, TEAM_SIZE, TEAMS
+from .org import EMPTY_POSITION_COUNT, FILLED_POSITION_COUNT, POSITIONS, TEAM_SIZE, TEAMS
 
 
 def build_router(db, get_current_user, is_admin_user):
-    """Base Second Brain routes plus owner-only SEO connection routes."""
+    """Base Second Brain routes plus owner-only SEO and social routes."""
     router = _build_router(db, get_current_user, is_admin_user)
     router.include_router(build_seo_router(db, get_current_user, is_admin_user))
     router.include_router(build_social_router(db, get_current_user, is_admin_user))
     return router
 
 __all__ = [
-    "AGENTS", "TEAM_SIZE", "TEAMS",
+    "EMPTY_POSITION_COUNT", "FILLED_POSITION_COUNT", "POSITIONS", "TEAM_SIZE", "TEAMS",
     "build_router", "collect_metrics", "ensure_ready", "is_running", "run_brain_report", "run_cycle",
     "scheduler_running", "start_scheduler", "stop_scheduler",
 ]
