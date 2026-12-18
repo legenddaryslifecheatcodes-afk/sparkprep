@@ -214,7 +214,7 @@ export async function generateScript(input: GenerateScriptInput): Promise<Script
         fallbackNote = 'The AI draft was not suitable, so I wrote the story with the built-in story writer instead.';
       } else {
         console.warn(`[script] AI writer failed, using built-in writer: ${(error as Error).message}`);
-        fallbackNote = 'The AI writer did not answer, so I wrote the story with the built-in writer.';
+        fallbackNote = 'The AI writer did not answer, so I wrote the story with the built-in story writer.';
       }
     }
   }

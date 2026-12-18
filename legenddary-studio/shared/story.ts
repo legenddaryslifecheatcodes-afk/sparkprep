@@ -39,10 +39,6 @@ function capitalize(text: string): string {
   return t ? t.charAt(0).toUpperCase() + t.slice(1) : t;
 }
 
-function lowerFirst(text: string): string {
-  return text ? text.charAt(0).toLowerCase() + text.slice(1) : text;
-}
-
 function endWithPeriod(text: string): string {
   const t = text.trim();
   if (!t) return t;
@@ -58,11 +54,28 @@ export function titleFromIdea(idea: string): string {
     .filter(Boolean);
   while (words.length > 1 && /^(a|an|the|our|my)$/i.test(words[0])) words.shift();
   const small = new Set(['a', 'an', 'the', 'and', 'or', 'of', 'to', 'in', 'on', 'for', 'with', 'at', 'by']);
-  const picked = words.slice(0, 5).map((w, i) => {
+  const linkWords = new Set(['to', 'of', 'for', 'with', 'in', 'on', 'at', 'by', 'from']);
+  const articles = new Set(['a', 'an', 'the']);
+  let picked = words.slice(0, 5);
+  // Do not end a title on a small linking word like "to" or "on".
+  const removed: string[] = [];
+  while (picked.length > 1 && small.has(picked[picked.length - 1].toLowerCase())) {
+    removed.push(picked.pop()!);
+  }
+  // If one linking word was dropped and the next words finish the phrase, keep them.
+  if (removed.length === 1 && linkWords.has(removed[0].toLowerCase()) && picked.length === 4) {
+    const extra = [removed[0]];
+    for (let i = picked.length + removed.length; i < words.length && extra.length < 3; i++) {
+      extra.push(words[i]);
+      if (!articles.has(words[i].toLowerCase())) break;
+    }
+    if (extra.length > 1) picked = picked.concat(extra);
+  }
+  const titled = picked.map((w, i) => {
     if (i > 0 && small.has(w.toLowerCase())) return w.toLowerCase();
     return w.charAt(0).toUpperCase() + w.slice(1);
   });
-  return picked.join(' ') || 'My Big Cartoon';
+  return titled.join(' ') || 'My Big Cartoon';
 }
 
 // ---------------------------------------------------------------------------
@@ -391,19 +404,31 @@ export function writeBuiltinScript({ idea, characters, duration, backgroundId }:
 
   const title = titleFromIdea(cleanIdea);
   const premiseFull = endWithPeriod(capitalize(cleanIdea));
-  const maxPremiseWords = duration <= 30 ? 8 : 12;
+  const maxPremiseWords = duration <= 30 ? 9 : 12;
   const premiseWords = premiseFull.split(/\s+/);
-  let pickedPremise = premiseWords.length > maxPremiseWords ? premiseWords.slice(0, maxPremiseWords) : premiseWords;
-  if (pickedPremise.length < premiseWords.length) {
-    // Do not end a shortened premise on a word like "on" or "the".
-    const dangling = new Set(['a', 'an', 'the', 'on', 'in', 'at', 'of', 'to', 'for', 'with', 'and', 'or', 'but', 'by', 'from', 'into', 'onto', 'over', 'under', 'that', 'his', 'her', 'their', 'my', 'our', 'its']);
-    while (pickedPremise.length > 3) {
-      const last = pickedPremise[pickedPremise.length - 1].toLowerCase().replace(/[^a-z']/g, '');
-      if (!dangling.has(last)) break;
-      pickedPremise = pickedPremise.slice(0, -1);
+  let premiseShort: string;
+  if (premiseWords.length <= maxPremiseWords) {
+    premiseShort = premiseFull;
+  } else {
+    // Shorten at a natural phrase break: a linking word (for, with, on...) or a comma.
+    const breaks = new Set(['for', 'with', 'to', 'of', 'in', 'on', 'at', 'and', 'or', 'but', 'because', 'when', 'while', 'so', 'from', 'by', 'as', 'after', 'before', 'until', 'if', 'then']);
+    let cutAt = 0;
+    for (let i = 3; i <= Math.min(maxPremiseWords, premiseWords.length - 1); i++) {
+      const w = premiseWords[i].toLowerCase().replace(/[^a-z']/g, '');
+      if (breaks.has(w) || /,$/.test(premiseWords[i - 1])) cutAt = i;
     }
+    let pickedPremise = cutAt >= 3 ? premiseWords.slice(0, cutAt) : premiseWords.slice(0, maxPremiseWords);
+    if (cutAt < 3) {
+      // Do not end a shortened premise on a word like "on" or "the".
+      const dangling = new Set(['a', 'an', 'the', 'on', 'in', 'at', 'of', 'to', 'for', 'with', 'and', 'or', 'but', 'by', 'from', 'into', 'onto', 'over', 'under', 'that', 'his', 'her', 'their', 'my', 'our', 'its']);
+      while (pickedPremise.length > 3) {
+        const last = pickedPremise[pickedPremise.length - 1].toLowerCase().replace(/[^a-z']/g, '');
+        if (!dangling.has(last)) break;
+        pickedPremise = pickedPremise.slice(0, -1);
+      }
+    }
+    premiseShort = endWithPeriod(pickedPremise.join(' ').replace(/[,;:.-]+$/, ''));
   }
-  const premiseShort = endWithPeriod(pickedPremise.join(' ').replace(/[,;:.-]+$/, ''));
 
   const n = characters.length;
   const template = BUILTIN_STORIES[duration] ?? BUILTIN_STORIES[30];
@@ -431,7 +456,7 @@ export function writeBuiltinScript({ idea, characters, duration, backgroundId }:
 
   const script: StoryScript = {
     title,
-    logline: lowerFirst(premiseFull),
+    logline: premiseFull,
     scenes,
     source: 'idea',
   };

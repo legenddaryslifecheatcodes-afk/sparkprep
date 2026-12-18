@@ -7,6 +7,7 @@ import {
   countScriptWords,
   makeId,
   parsePastedStory,
+  titleFromIdea,
   trimScriptToBudget,
   writeBuiltinScript,
 } from '../shared/story.js';
@@ -199,6 +200,21 @@ test('Built-in premise trimming does not leave dangling words', () => {
   const firstLine = script.scenes[0].lines[0].text;
   assert.match(firstLine, /^Everyone, listen up! A shy robot opens a lemonade stand\.$/);
   assert.equal(/\b(on|the|a|an|of|with)\.$/.test(firstLine), false);
+});
+
+test('Built-in premise shortens at a natural phrase break and titles do not end on small words', () => {
+  const chars = starterCharacters();
+  const script = writeBuiltinScript({
+    idea: 'A tiny robot learns to bake a giant cookie for a hungry dragon.',
+    characters: chars,
+    duration: 15,
+    backgroundId: 'kitchen',
+  });
+  assert.equal(script.scenes[0].lines[0].text, 'Everyone, listen up! A tiny robot learns to bake a giant cookie.');
+  assert.equal(script.logline, 'A tiny robot learns to bake a giant cookie for a hungry dragon.');
+  assert.equal(script.title, 'Tiny Robot Learns to Bake');
+  assert.equal(titleFromIdea('Dog and cat go to the moon'), 'Dog and Cat Go to the Moon');
+  assert.equal(titleFromIdea('The big red bus stops on the hill'), 'Big Red Bus Stops on the Hill');
 });
 
 test('One character can play every part, four characters all get lines', () => {
