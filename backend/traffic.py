@@ -136,6 +136,24 @@ def is_test_email(email: str) -> bool:
     return any(local.startswith(hint) or hint in local for hint in TEST_LOCAL_HINTS)
 
 
+# The owner's own accounts never count as outside users. The admin account comes from ADMIN_EMAIL; these three
+# Legenddary Outlook accounts are the owner's accounts too.
+OWNER_EMAILS = (
+    "legenddarybusiness@outlook.coom",
+    "legenddaryuniverse@outlook.coom",
+    "legenddarytools@outlook.com",
+)
+
+
+def is_owner_email(email: str, admin_email: str | None = None) -> bool:
+    """True for the owner's own accounts: the admin account and the Legenddary Outlook accounts."""
+    value = (email or "").strip().lower()
+    if not value:
+        return False
+    admin = (admin_email if admin_email is not None else os.environ.get("ADMIN_EMAIL") or "").strip().lower()
+    return value in OWNER_EMAILS or (bool(admin) and value == admin)
+
+
 def is_test_lead(lead: dict) -> bool:
     if not isinstance(lead, dict):
         return False

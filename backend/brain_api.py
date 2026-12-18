@@ -206,12 +206,16 @@ async def brain_report():
         # --- User counts ---
         # MemoryCollection.find() only supports exact equality, so we iterate
         # all users and bucket by is_guest in Python. Works identically for Motor.
+        # Registered users count only outside accounts: guests, test accounts and
+        # the owner's own accounts (admin and Legenddary Outlook accounts) never count.
+        from traffic import is_owner_email, is_test_email
         registered_users = 0
         guest_users = 0
         async for u in getattr(db, "users").find({}):
+            email = u.get("email") or ""
             if u.get("is_guest") is True:
                 guest_users += 1
-            else:
+            elif not is_test_email(email) and not is_owner_email(email):
                 registered_users += 1
         member_users = await getattr(db, "users").count_documents({"tier": "member"})
 
