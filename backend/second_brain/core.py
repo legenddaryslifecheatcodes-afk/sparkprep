@@ -11,6 +11,8 @@ import re
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
+import traffic as _traffic
+
 from . import llm, store
 from .leads import HOT, WARM, COLD, NURTURE, UNCLASSIFIED, rule_score, vault_threshold
 from .org import AGENTS, BUCKETS, COMPANY_BRIEF, CRM_STAGES, TEAMS, get_agent
@@ -107,18 +109,29 @@ async def _revenue(db) -> dict:
 
 
 async def collect_metrics(db) -> dict:
-    leads = await store.all_docs(db, "sb_leads")
+    all_leads = await store.all_docs(db, "sb_leads")
+    leads = [l for l in all_leads if not _traffic.is_test_lead(l)]
+    test_lead_ids = {l.get("id") for l in all_leads if _traffic.is_test_lead(l)}
     by_bucket = Counter((l.get("bucket") or UNCLASSIFIED) for l in leads)
     by_status = Counter((l.get("status") or "new") for l in leads)
-    vault = await store.all_docs(db, "sb_vault")
+    vault_all = await store.all_docs(db, "sb_vault")
+    vault = [v for v in vault_all if v.get("lead_id") not in test_lead_ids and not _traffic.is_test_lead(v)]
     users = await store.all_docs(db, "users")
-    registered = sum(1 for u in users if not u.get("is_guest"))
+    registered = sum(1 for u in users if not u.get("is_guest") and not _traffic.is_test_email(u.get("email") or ""))
     guests = sum(1 for u in users if u.get("is_guest"))
-    members = sum(1 for u in users if u.get("tier") == "member")
+    members = sum(1 for u in users if u.get("tier") == "member" and not _traffic.is_test_email(u.get("email") or ""))
     today = today_str()
-    pv_today = [p for p in await store.all_docs(db, "pageviews", day=today) if not p.get("bot") and p.get("event", "pageview") == "pageview"]
-    claims = await store.all_docs(db, "free_audit_claims")
-    site_leads = await store.all_docs(db, "leads")
+    pv_today_docs = [p for p in await store.all_docs(db, "pageviews", day=today) if p.get("event", "pageview") == "pageview"]
+    pv_today = [p for p in pv_today_docs if _traffic.is_real_pageview(p)]
+    pv_excluded = {
+        "owner": sum(1 for p in pv_today_docs if (p.get("visitor_kind") == "owner" or p.get("exclude_reason") == "owner") and not p.get("bot")),
+        "second_brain": sum(1 for p in pv_today_docs if p.get("visitor_kind") == "second_brain"),
+        "bot": sum(1 for p in pv_today_docs if p.get("bot") or p.get("visitor_kind") in ("bot", "crawler")),
+    }
+    claims_all = await store.all_docs(db, "free_audit_claims")
+    claims = [c for c in claims_all if not _traffic.is_test_email(c.get("email") or c.get("claimed_email") or "")]
+    site_leads_all = await store.all_docs(db, "leads")
+    site_leads = [sl for sl in site_leads_all if not _traffic.is_test_email(sl.get("email") or "")]
     source_counter: Counter = Counter()
     for sl in site_leads:
         for s in (sl.get("sources") or ["unknown"]):
@@ -143,10 +156,11 @@ async def collect_metrics(db) -> dict:
             "by_status": {s: by_status.get(s, 0) for s in CRM_STAGES},
             "vault": len(vault),
             "new_last_24h": sum(1 for l in leads if (l.get("created_at") or "") >= cutoff),
+            "excluded_test": len(all_leads) - len(leads),
         },
         "product": {"registered_users": registered, "guest_users": guests, "member_users": members},
-        "traffic": {"todays_pageviews": len(pv_today)},
-        "free_checks": {"total": len(claims)},
+        "traffic": {"todays_pageviews": len(pv_today), "excluded_today": pv_excluded},
+        "free_checks": {"total": len(claims), "excluded_test": len(claims_all) - len(claims)},
         "revenue": await _revenue(db),
         "outreach": {
             "drafted": sum(1 for o in outreach if o.get("status") == "draft"),
@@ -154,7 +168,7 @@ async def collect_metrics(db) -> dict:
             "failed": sum(1 for o in outreach if o.get("status") == "failed"),
             "total": len(outreach),
         },
-        "site_leads": {"total": len(site_leads), "sources": dict(source_counter.most_common(12))},
+        "site_leads": {"total": len(site_leads), "excluded_test": len(site_leads_all) - len(site_leads), "sources": dict(source_counter.most_common(12))},
         "signals_24h": dict(sig_counter.most_common(20)),
         "site_snapshot": {"ok": (snapshot or {}).get("payload", {}).get("ok", False), "pages": [(snapshot or {}).get("payload", {}).get("pages", [])]},
     }
@@ -221,7 +235,7 @@ async def _sync_site_leads(db) -> int:
 
     for lead in await store.all_docs(db, "leads"):
         email = (lead.get("email") or "").strip().lower()
-        if not email or email in existing:
+        if not email or _traffic.is_test_email(email) or email in existing:
             continue
         sources = " ".join(lead.get("sources") or []) or "free_tool"
         times = int(lead.get("times_used") or 1)
@@ -237,7 +251,7 @@ async def _sync_site_leads(db) -> int:
 
     for claim in await store.all_docs(db, "free_audit_claims"):
         email = (claim.get("email") or claim.get("claimed_email") or "").strip().lower()
-        if not email:
+        if not email or _traffic.is_test_email(email):
             continue
         found = await store.all_docs(db, "sb_leads", email=email)
         if not found:
@@ -268,6 +282,7 @@ async def _build_context(db, cycle: dict) -> dict:
         "cycle": {"id": cycle["id"], "number": cycle.get("number")},
         "company": {"name": "Legenddary SparkPrep", "site": "https://sparkprep.legenddary.com",
                     "promo": "Free KDP & IngramSpark book check is free before December 31, 2026.",
+                    "counted_data": "Lead, free-check and page-view metrics count only real people. Test leads (reserved test emails such as @example.com and sparktest accounts) and owner/internal page views are excluded from the numbers, while their records stay in the database. Every counted lead and page view is real and traceable.",
                     "insights": "Owner Site Insights links visitor trouble to server failure logs with internal server-generated request IDs and shows background job failures such as exports. Every real 5xx server error is saved to failure_log with its request ID. Users can reset a forgotten password by email (one-time 1-hour link via Resend); owner email settings are at /admin/email.",
                     "model": "Free Groq model for Marketing and Promotions only; Sales, Acquisitions & Leads and the Second Brain use the rules engine or an opted-in private model.",
                     "promotion_channels": "Facebook, Instagram, TikTok, X, YouTube, LinkedIn, and author/publisher forums. Promotions must output ready-to-publish posts, video scripts with shot lists, poster copy and layout briefs, forum posts and engagement replies.",
