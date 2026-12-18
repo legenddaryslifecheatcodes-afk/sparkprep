@@ -1229,8 +1229,17 @@ export function Studio() {
                   ? 'Write or edit your story, and your cartoon will play here.'
                   : 'Pick at least one character to start your preview.'
               }
+              loadAudio={() => {
+                if (!usableScript) throw new Error('Add a line of dialogue first to hear the preview.');
+                return api.previewTrack({
+                  script: usableScript,
+                  characterIds: selectedChars.map((character) => character.id),
+                  duration: draft.settings.duration,
+                  musicId: draft.settings.musicId,
+                });
+              }}
             />
-            <p className="mt-2 px-1 text-xs font-semibold leading-snug text-ink/50">{t('preview.silent')}</p>
+            <p className="mt-2 px-1 text-xs font-semibold leading-snug text-ink/50">{t('preview.sound')}</p>
           </div>
 
           {previewTimeline && draft.script && (

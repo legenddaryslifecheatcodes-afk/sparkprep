@@ -10,8 +10,8 @@ import {
   type Rgb,
 } from '../../shared/photoMatch.js';
 
-const PHOTO_MAX_BYTES = 10 * 1024 * 1024;
-const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+const PHOTO_MAX_BYTES = 40 * 1024 * 1024;
+const PHOTO_EXT = /\.(jpe?g|png|webp|gif|bmp|avif|heic|heif)$/i;
 const SAMPLE_SIZE = 160;
 const MIN_PIXELS = 12;
 const PATCH = 10;
@@ -26,8 +26,11 @@ function loadImage(url: string): Promise<HTMLImageElement> {
 }
 
 export async function analyzePhoto(file: File): Promise<PhotoColorMatch> {
-  if (!PHOTO_TYPES.includes(file.type.toLowerCase())) throw new Error('Use a JPG, PNG or WebP photo.');
-  if (file.size > PHOTO_MAX_BYTES) throw new Error('That photo is too big. Pick one under 10 MB.');
+  const mime = (file.type || '').toLowerCase();
+  const isImage = mime ? mime.startsWith('image/') : PHOTO_EXT.test(file.name || '');
+  const isHeic = /hei[cf]/i.test(mime) || /\.(heic|heif)$/i.test(file.name || '');
+  if (!isImage) throw new Error('Pick a photo file, like a JPG, PNG, WebP or HEIC image.');
+  if (file.size > PHOTO_MAX_BYTES) throw new Error('That photo is too big. Pick one under 40 MB.');
 
   const url = URL.createObjectURL(file);
   try {
@@ -105,7 +108,10 @@ export async function analyzePhoto(file: File): Promise<PhotoColorMatch> {
       outfit: outfit.length >= MIN_PIXELS ? outfit : [],
     });
   } catch {
-    throw new Error('I could not read that photo. Try a clear JPG, PNG or WebP photo of one person.');
+    if (isHeic) {
+      throw new Error('Your browser cannot open HEIC photos. Take a screenshot of the photo, or save it as JPG, then upload that.');
+    }
+    throw new Error('I could not read that photo. Try a clear JPG, PNG or WebP photo of one person, or take a screenshot of it.');
   } finally {
     URL.revokeObjectURL(url);
   }

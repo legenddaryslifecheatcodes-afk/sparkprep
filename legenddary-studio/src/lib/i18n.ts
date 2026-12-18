@@ -22,7 +22,7 @@ const en = {
   'studio.next.story': 'Next: Write your story',
   'studio.next.video': 'Next: Setting & video',
   'studio.generate': 'Make my cartoon',
-  'preview.silent': 'Silent preview. Voices and music are added when you make the video.',
+  'preview.sound': 'Preview with sound. Press Play to hear your characters and the music. The first play takes a few seconds while the voices get ready.',
 } as const;
 
 export type MessageKey = keyof typeof en;

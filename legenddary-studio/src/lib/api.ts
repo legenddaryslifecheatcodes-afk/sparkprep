@@ -111,6 +111,31 @@ export const api = {
     return response.blob();
   },
 
+  previewTrack: async (input: { script: StoryScript; characterIds: string[]; duration: VideoDuration; musicId: string }): Promise<Blob> => {
+    let response: Response;
+    try {
+      response = await fetch('/api/voice/preview-track', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+      });
+    } catch {
+      throw new ApiError('I could not reach the server. Check your connection and try again.', 0, 'NETWORK');
+    }
+    if (!response.ok) {
+      let message = 'I could not make the preview sound right now. Please try again.';
+      try {
+        const data = (await response.json()) as { error?: string };
+        if (data.error) message = data.error;
+      } catch {
+        // Keep the friendly fallback message.
+      }
+      throw new ApiError(message, response.status);
+    }
+    return response.blob();
+  },
+
   createVideo: (input: { title: string; script: StoryScript; characterIds: string[]; settings: VideoSettings }) =>
     request<{ video: VideoRecord }>('/api/videos', jsonBody(input)),
   listVideos: () => request<{ videos: VideoRecord[] }>('/api/videos'),

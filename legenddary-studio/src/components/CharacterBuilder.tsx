@@ -164,6 +164,7 @@ export function CharacterBuilder({ open, character, onClose, onSaved, onDeleted 
   const [photoBusy, setPhotoBusy] = useState(false);
   const [photoMsg, setPhotoMsg] = useState<string | null>(null);
   const [photoError, setPhotoError] = useState<string | null>(null);
+  const [photoDrag, setPhotoDrag] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const previewReq = useRef(0);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
@@ -324,6 +325,10 @@ export function CharacterBuilder({ open, character, onClose, onSaved, onDeleted 
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
+    await processPhoto(file);
+  };
+
+  const processPhoto = async (file: File) => {
     setPhotoError(null);
     setPhotoMsg(null);
     if (photoUrlRef.current) {
@@ -507,7 +512,22 @@ export function CharacterBuilder({ open, character, onClose, onSaved, onDeleted 
                 />
               </div>
 
-              <div className="rounded-2xl border-2 border-ink/10 bg-white/85 p-3">
+              <div
+                className={`rounded-2xl border-2 bg-white/85 p-3 transition ${photoDrag ? 'border-violet bg-violet-soft/40' : 'border-ink/10'}`}
+                onDragOver={(event) => {
+                  if (event.dataTransfer?.types?.includes('Files')) {
+                    event.preventDefault();
+                    setPhotoDrag(true);
+                  }
+                }}
+                onDragLeave={() => setPhotoDrag(false)}
+                onDrop={(event) => {
+                  event.preventDefault();
+                  setPhotoDrag(false);
+                  const file = event.dataTransfer?.files?.[0];
+                  if (file) void processPhoto(file);
+                }}
+              >
                 <span className="label flex items-center gap-1.5">
                   <ImagePlus size={15} className="text-violet" /> Start from a photo
                 </span>
@@ -553,7 +573,7 @@ export function CharacterBuilder({ open, character, onClose, onSaved, onDeleted 
                 <input
                   ref={photoInputRef}
                   type="file"
-                  accept="image/jpeg,image/png,image/webp"
+                  accept="image/*"
                   className="hidden"
                   aria-label="Upload a photo"
                   onChange={(event) => void handlePhotoChange(event)}
@@ -565,7 +585,8 @@ export function CharacterBuilder({ open, character, onClose, onSaved, onDeleted 
                   </p>
                 )}
                 <p className="mt-2 text-[11px] font-semibold leading-snug text-ink/45">
-                  We match the main colors from your photo and fill in the builder. Your photo stays on this device and is not saved.
+                  Click Upload a photo or drag a photo onto this box. Use a JPG, PNG or WebP photo. We match the main colors from your photo
+                  and fill in the builder. Your photo stays on this device and is not saved.
                 </p>
               </div>
 

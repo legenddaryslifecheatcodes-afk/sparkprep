@@ -1,12 +1,16 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { voicePitchFactor } from '../../shared/characterOptions.js';
+import type { Character, MusicId, StoryScript, VideoDuration } from '../../shared/types.js';
+import { MAX_CHARACTERS_PER_STORY, voicePitchFactor } from '../../shared/characterOptions.js';
 import { moderateText } from '../../shared/moderation.js';
+import { sanitizeScript } from '../../shared/story.js';
 import { pitchShiftWav } from '../audio/ffmpeg.js';
 import { synthesizeVoiceWav } from '../audio/voice.js';
 import { parseWavInfo } from '../audio/wav.js';
+import * as repo from '../repo.js';
 import { requireAuth } from '../services/auth.js';
 import { hasDeepgramKey } from '../services/flags.js';
+import { buildPreviewTrack } from '../services/previewTrack.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -65,6 +69,73 @@ router.post('/preview', async (req, res) => {
 
 router.get('/status', (_req, res) => {
   res.json({ naturalVoices: hasDeepgramKey() });
+});
+
+const trackSchema = z.object({
+  script: z.object({
+    title: z.string().max(200).optional(),
+    source: z.enum(['idea', 'paste', 'manual']).optional(),
+    scenes: z
+      .array(
+        z.object({
+          summary: z.string().max(300).optional(),
+          lines: z
+            .array(
+              z.object({
+                id: z.string().max(80).optional(),
+                speakerId: z.string().min(1).max(80),
+                text: z.string().min(1).max(600),
+                emotion: z.string().max(30).optional(),
+                gesture: z.string().max(30).optional(),
+              }),
+            )
+            .min(1)
+            .max(40),
+        }),
+      )
+      .min(1)
+      .max(20),
+  }),
+  characterIds: z.array(z.string().min(1)).min(1).max(MAX_CHARACTERS_PER_STORY),
+  duration: z.union([z.literal(15), z.literal(30), z.literal(60), z.literal(90)]),
+  musicId: z.enum(['upbeat', 'playful', 'adventure', 'lofi', 'none']),
+});
+
+/** Makes the soundtrack for the live Studio preview: real voices plus music. */
+router.post('/preview-track', async (req, res) => {
+  const parsed = trackSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Please check the story and try again.' });
+    return;
+  }
+  const characters: Character[] = [];
+  for (const id of [...new Set(parsed.data.characterIds)]) {
+    const character = repo.getCharacter(req.user!.id, id);
+    if (!character) {
+      res.status(400).json({ error: 'One of the selected characters could not be found. Pick your characters again.' });
+      return;
+    }
+    characters.push(character);
+  }
+  const script = sanitizeScript(parsed.data.script as unknown as StoryScript, characters, 'city');
+  if (!script.scenes.length) {
+    res.status(400).json({ error: 'Add a line of dialogue first to hear the preview.' });
+    return;
+  }
+  try {
+    const track = await buildPreviewTrack({
+      script,
+      characters,
+      duration: parsed.data.duration as VideoDuration,
+      musicId: parsed.data.musicId as MusicId,
+    });
+    res.setHeader('Content-Type', 'audio/wav');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(track);
+  } catch (error) {
+    console.error('[voice] preview track failed:', error);
+    res.status(500).json({ error: 'I could not make the preview sound right now. Please try again.' });
+  }
 });
 
 export default router;
