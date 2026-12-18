@@ -19,7 +19,7 @@ import traffic as _traffic
 from . import llm, orchestrator, store
 from .dashboard import DASHBOARD_HTML
 from .leads import can_update_lead_status, can_view_leads, can_view_vault
-from .org import CRM_STAGES, TEAMS, TEAM_SIZE
+from .org import CRM_STAGES, TEAMS, TEAM_SIZE, EMPTY_POSITION_COUNT, FILLED_POSITION_COUNT
 from .reporting import attach_overseer_view
 
 _BG_TASKS: set = set()
@@ -38,6 +38,8 @@ def build_router(db, get_current_user, is_admin_user) -> APIRouter:
         key = request.headers.get("x-agent-key") or ""
         if key:
             for a in await store.all_docs(db, "sb_agents"):
+                if a.get("status") != "active" or not str(a.get("api_key") or ""):
+                    continue
                 if secrets.compare_digest(str(a.get("api_key") or ""), key):
                     c = {"kind": "agent", "id": a["id"], "team": a["team"], "level": a["level"], "name": a.get("name")}
                     # The Second Brain overseer is read-only: it observes and reports, never changes data.
@@ -100,6 +102,7 @@ def build_router(db, get_current_user, is_admin_user) -> APIRouter:
         return {
             "ok": True,
             "team_size": sum(1 for a in agents if a.get("id") != "brain"),
+            "positions": {"total": TEAM_SIZE, "filled": FILLED_POSITION_COUNT, "empty": EMPTY_POSITION_COUNT},
             "viewer": {"kind": c.get("kind"), "id": c.get("id"), "team": c.get("team"), "name": c.get("name")},
             "running": orchestrator.is_running(),
             "scheduler_running": orchestrator.scheduler_running(),
@@ -130,7 +133,9 @@ def build_router(db, get_current_user, is_admin_user) -> APIRouter:
         _require_admin(c)
         doc = await store.get_doc(db, "sb_agents", agent_id)
         if not doc:
-            raise HTTPException(404, "Agent not found")
+            raise HTTPException(404, "Position not found")
+        if doc.get("status") != "active":
+            raise HTTPException(403, "This LSF position is empty. It has no agent and no key.")
         new_key = "sba_" + secrets.token_hex(24)
         await db.sb_agents.update_one({"id": agent_id}, {"$set": {"api_key": new_key, "updated_at": store.now_iso()}})
         await store.audit(db, c, "rotate_agent_key", agent_id, True)
