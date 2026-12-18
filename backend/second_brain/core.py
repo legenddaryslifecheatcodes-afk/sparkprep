@@ -1,6 +1,6 @@
-"""Context, prompts, rules fallback and persistence helpers for the Second Brain loop.
+"""Context, real metrics and shared helpers for the Second Brain.
 
-Split out of orchestrator.py so no single file is too large.
+All 20 LSF positions are empty. No agent runs and no rules fallback exists.
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ import traffic as _traffic
 
 from . import llm, store
 from .leads import HOT, WARM, COLD, NURTURE, UNCLASSIFIED, rule_score, vault_threshold
-from .org import AGENTS, BUCKETS, COMPANY_BRIEF, CRM_STAGES, TEAMS, get_agent
+from .org import BUCKETS, COMPANY_BRIEF, CRM_STAGES, TEAMS
 from .store import new_id, now_iso, today_str
 
 logger = logging.getLogger("sparkprep.second_brain")
@@ -284,7 +284,7 @@ async def _build_context(db, cycle: dict) -> dict:
                     "promo": "Free KDP & IngramSpark book check is free before December 31, 2026.",
                     "counted_data": "Lead, free-check and page-view metrics count only real people. Test leads (reserved test emails such as @example.com and sparktest accounts) and owner/internal page views are excluded from the numbers, while their records stay in the database. Every counted lead and page view is real and traceable.",
                     "insights": "Owner Site Insights links visitor trouble to server failure logs with internal server-generated request IDs and shows background job failures such as exports. Every real 5xx server error is saved to failure_log with its request ID. Users can reset a forgotten password by email (one-time 1-hour link via Resend); owner email settings are at /admin/email.",
-                    "model": "Free Groq model for Marketing and Promotions only; Sales, Acquisitions & Leads and the Second Brain use the rules engine or an opted-in private model.",
+                    "model": "No model is in use. All 20 LSF positions and the Second Brain overseer are empty; no agent runs and no report is written.",
                     "promotion_channels": "Facebook, Instagram, TikTok, X, YouTube, LinkedIn, and author/publisher forums. Promotions must output ready-to-publish posts, video scripts with shot lists, poster copy and layout briefs, forum posts and engagement replies.",
                     "sales_outreach": "Sales drafts one human-reviewed email for each active sales lead. The owner reviews, edits and clicks Send in the Second Brain dashboard. No email is sent automatically. Reports list every department's full work, then totals. If a cycle has no sale (no won lead and no paid payment), the report verdict is FAILED: the team failed to gain productivity.",
                     "lsf_social": "Legenddary Spark Force (the LSF Department) has its own social media presence on Facebook, Instagram, TikTok, X, YouTube, LinkedIn and author forums. Promotions posts LSF content there without per-post owner sign-off when it passes the SparkPrep brand policy or matches a campaign approved in a meeting. For social publishing, the owner has two connection choices inside SparkPrep: the simple Upload-Post connection (the owner signs in to Upload-Post, connects the Facebook Page, Instagram, TikTok, X, YouTube and LinkedIn accounts there, and saves the Upload-Post API key encrypted in SparkPrep; no Meta developer app or other developer app is needed), or a direct Meta connection for the Facebook Page and Instagram with the owner's own Meta app and Facebook Login that stores an encrypted Page token. Facebook, Instagram, TikTok, X, YouTube and LinkedIn posts then publish from SparkPrep. Upload-Post sends text posts to Facebook, X and LinkedIn, photo posts to Facebook, Instagram, TikTok, X and LinkedIn, and video posts to all six channels. YouTube needs a video URL. TikTok posting needs an Upload-Post paid plan; the free plan gives 10 uploads a month across the connected platforms. Author forums and any channel not connected in Upload-Post use a shared webhook or a per-channel webhook. The owner can publish any approved Promotions item from the LSF Social panel with one click. Instagram, TikTok and YouTube also need an image or video URL. Sales emails remain human-reviewed: the owner clicks Send for each sales email."},
@@ -326,52 +326,9 @@ def _compact(obj, limit: int = 14000) -> str:
     return text[:limit]
 
 
-async def _think(db, cycle_id: str, stage: str, agent, ctx: dict, task_text: str, schema_hint: str, fallback) -> dict:
-    """Run one agent: free Groq for Marketing/Promotions, opt-in Claude for other positions, else rules. Task row is recorded either way."""
-    task_id = new_id()
-    await db.sb_tasks.insert_one({
-        "id": task_id, "cycle_id": cycle_id, "agent_id": agent.id, "agent_name": agent.name, "team": agent.team,
-        "stage": stage, "status": "running", "engine": None, "summary": "", "error": None,
-        "started_at": now_iso(), "finished_at": None,
-    })
-    engine, out, err, model = "rules", None, None, None
-    is_public_content = '"public_content"' in schema_hint
-    max_tokens = 1800 if is_public_content else 900
-    if llm.free_model_for(agent):
-        try:
-            limit = 6500 if agent.team == "promotions" else 4500
-            user = f"TASK: {task_text}\n\nCONTEXT (JSON):\n{_compact(ctx, limit)}\n\nReturn ONLY one JSON object with this shape:\n{schema_hint}"
-            route = await llm.complete_groq(agent_id=getattr(agent, "id", "agent"), system=_system_prompt(agent),
-                                            user=user, schema_hint=schema_hint, max_tokens=max_tokens)
-            if route.get("ok") and isinstance(route.get("out"), dict):
-                out = route["out"]
-                engine = route.get("engine") or "groq"
-                model = route.get("model")
-            else:
-                err = str(route.get("error") or "Groq call failed")[:300]
-                logger.warning("second_brain agent %s Groq call failed: %s", agent.id, err)
-        except Exception as exc:
-            err = str(exc)[:300]
-            logger.warning("second_brain agent %s model call failed: %s", agent.id, err)
-    elif llm.llm_configured() and not (llm.groq_configured() and not llm.claude_configured()):
-        try:
-            user = f"TASK: {task_text}\n\nCONTEXT (JSON):\n{_compact(ctx)}\n\nReturn ONLY one JSON object with this shape:\n{schema_hint}"
-            out = await llm.complete_json(_system_prompt(agent), user, max_tokens=max_tokens)
-            if isinstance(out, dict):
-                engine = "claude"
-                model = llm.model_name()
-        except Exception as exc:
-            err = str(exc)[:300]
-            logger.warning("second_brain agent %s model call failed: %s", agent.id, err)
-    if not isinstance(out, dict):
-        try:
-            out = fallback()
-            if not isinstance(out, dict):
-                out = {}
-        except Exception as exc:
-            out = {"findings": [{"title": "Agent fallback error", "detail": str(exc)[:300]}], "recommendations": [], "notes": ""}
-            err = err or str(exc)[:300]
-    return {"task_id": task_id, "cycle_id": cycle_id, "agent": agent, "engine": engine, "out": out, "error": err, "model": model}
+async def _think(db, cycle_id: str, stage: str, agent, ctx: dict, task_text: str, schema_hint: str, fallback=None) -> dict:
+    """Agent execution is disabled: all 20 LSF positions are empty. No rules fallback."""
+    raise RuntimeError("All 20 LSF positions are empty. No agent runs.")
 
 
 def _strategy_from(agent, recs: list[dict]) -> str:
