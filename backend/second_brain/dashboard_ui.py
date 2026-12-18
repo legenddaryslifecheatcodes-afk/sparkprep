@@ -9,7 +9,9 @@ reads DASHBOARD_HTML):
 - the 60-second refresh pauses while the owner reads, scrolls, or types;
 - open/closed panels and the scroll position survive a refresh;
 - native arrow / PageUp / PageDown / Home / End scrolling is no longer
-  interrupted by the page redrawing under the reader.
+  interrupted by the page redrawing under the reader;
+- laptop wheel and trackpad scrolling is slowed down and capped, with a
+  Gentle / Normal / Browser selector in the header.
 """
 from __future__ import annotations
 
@@ -124,7 +126,46 @@ _OLD_BOOT = """load();
 loadSeo();
 setInterval(load, 60000);"""
 
-_NEW_BOOT = """load(null, {reset:true});
+_NEW_BOOT = """(function setupGentleWheel() {
+  if (!window.matchMedia || !window.matchMedia('(pointer:fine)').matches) return;
+  const speeds = { gentle: 0.4, normal: 0.7, native: 0 };
+  let mode = 'gentle';
+  try { mode = localStorage.getItem('sbScrollSpeed') || 'gentle'; } catch (e) {}
+  if (!(mode in speeds)) mode = 'gentle';
+  function onWheel(e) {
+    if (e.ctrlKey || e.defaultPrevented || speeds[mode] === 0) return;
+    const tw = e.target && e.target.closest ? e.target.closest('.tablewrap') : null;
+    if (tw && Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+    let d = e.deltaY || 0;
+    if (!d) return;
+    if (e.deltaMode === 1) d *= 32;
+    else if (e.deltaMode === 2) d *= window.innerHeight;
+    const cap = 110;
+    if (Math.abs(d) > cap) d = Math.sign(d) * cap;
+    const amount = d * speeds[mode];
+    if (!amount) return;
+    e.preventDefault();
+    window.scrollBy(0, amount);
+    markUser();
+  }
+  window.addEventListener('wheel', onWheel, { passive: false });
+  const sel = document.createElement('select');
+  sel.id = 'scrollSpeed';
+  sel.title = 'Mouse wheel and trackpad scroll speed';
+  sel.setAttribute('aria-label', 'Scroll speed');
+  sel.style.cssText = 'background:#22304f;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:7px 8px;font:inherit;';
+  [['gentle', 'Gentle scroll'], ['normal', 'Normal scroll'], ['native', 'Browser scroll']].forEach(([v, l]) => {
+    const o = document.createElement('option'); o.value = v; o.textContent = l; sel.appendChild(o);
+  });
+  sel.value = mode;
+  sel.addEventListener('change', () => {
+    mode = sel.value in speeds ? sel.value : 'gentle';
+    try { localStorage.setItem('sbScrollSpeed', mode); } catch (e) {}
+  });
+  const header = document.querySelector('header');
+  if (header) header.insertBefore(sel, document.getElementById('refreshBtn') || null);
+})();
+load(null, {reset:true});
 loadSeo();
 setInterval(() => { if (document.visibilityState === 'visible' && !userIsBusy()) load(); }, 60000);"""
 
