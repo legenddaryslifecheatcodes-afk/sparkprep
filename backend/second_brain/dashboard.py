@@ -161,7 +161,28 @@ DASHBOARD_HTML = r"""<!doctype html>
     <h2>LSF Social <span class="tag">Legenddary Spark Force has its own social media presence. Brand-safe or meeting-approved posts publish without per-post sign-off.</span></h2>
     <div id="socialSummary" class="muted">Loading...</div>
     <div id="socialMsg" class="msg"></div>
-    <details class="socialbox" open><summary>Direct Facebook &amp; Instagram connection (inside SparkPrep)</summary>
+    <details class="socialbox" open><summary>Post to Facebook &amp; Instagram without a Meta app (Upload-Post)</summary>
+      <div class="body">
+        <div id="upStatus" class="small" style="margin-bottom:8px">Loading...</div>
+        <ol class="small" style="margin:4px 0 8px 18px;padding:0;line-height:1.7">
+          <li>Open <a href="https://app.upload-post.com/login" target="_blank" rel="noopener">app.upload-post.com/login</a>. Enter <b>owner@legenddary.com</b> and click <b>Send magic link</b>.</li>
+          <li>Open your Zoho mail at <a href="https://mail.zoho.com" target="_blank" rel="noopener">mail.zoho.com</a> and click the Upload-Post sign-in link. The free plan needs no card.</li>
+          <li>In Upload-Post, open <a href="https://app.upload-post.com/api-keys" target="_blank" rel="noopener">API Keys</a>, click <b>Generate New API Key</b>, and copy the key.</li>
+          <li>In Upload-Post, open <a href="https://app.upload-post.com/manage-users" target="_blank" rel="noopener">Manage Users</a>. Connect <b>Facebook</b> (choose the <b>Legenddary SparkPrep</b> Page) and <b>Instagram</b> (Business or Creator account).</li>
+          <li>Paste the key below and click <b>Save &amp; check</b>. SparkPrep finds the Page and Instagram automatically.</li>
+        </ol>
+        <label for="upApiKey">Upload-Post API key (hidden after save)</label>
+        <input id="upApiKey" type="password" autocomplete="new-password" placeholder="Paste once; leave blank to keep saved">
+        <div class="seoactions">
+          <button type="button" id="upSaveBtn">Save &amp; check</button>
+          <button type="button" class="alt" id="upRefreshBtn">Refresh connection</button>
+          <button type="button" class="alt" id="upDisconnectBtn">Disconnect</button>
+        </div>
+        <div id="upMsg" class="msg"></div>
+        <div class="hint muted small">Upload-Post has its own approved Meta app, so you skip the Meta developer form. The free plan gives 10 posts a month; each connected platform uses one upload. SparkPrep stores the key encrypted and never shows it again. After you connect accounts in Upload-Post, click Refresh connection here.</div>
+      </div>
+    </details>
+    <details class="socialbox"><summary>Direct Facebook &amp; Instagram connection (inside SparkPrep, needs a Meta developer app)</summary>
       <div class="body">
         <div id="metaStatus" class="small" style="margin-bottom:8px">Loading...</div>
         <div class="row">
@@ -542,9 +563,36 @@ function renderMeta(d) {
   document.getElementById('metaDisconnectBtn').style.display = (m.page_connected || m.instagram_connected) ? '' : 'none';
 }
 
+function renderUploadPost(d) {
+  const u = d.upload_post || {};
+  const st = document.getElementById('upStatus');
+  if (!st) return;
+  const usage = u.usage || {};
+  const usageText = (usage.remaining !== undefined && usage.remaining !== null)
+    ? ' &middot; Uploads left this month: <b>' + esc(usage.remaining) + '</b>' + (usage.limit ? ' of ' + esc(usage.limit) : '')
+    : '';
+  st.innerHTML =
+    pill(u.configured ? 'Upload-Post key saved' : 'Upload-Post not set', u.configured ? 'ok' : 'pending') + ' ' +
+    pill(u.facebook_connected ? 'Facebook Page connected' : 'Facebook Page not connected', u.facebook_connected ? 'ok' : 'pending') + ' ' +
+    pill(u.instagram_connected ? 'Instagram connected' : 'Instagram not connected', u.instagram_connected ? 'ok' : 'pending') +
+    (u.configured ? '<div style="margin-top:4px">' +
+      (u.email ? 'Account: <b>' + esc(u.email) + '</b>' : '') +
+      (u.plan ? ' &middot; Plan: <b>' + esc(u.plan) + '</b>' : '') + usageText +
+      (u.page_id
+        ? '<div>Page: <b>' + esc(u.page_name || u.page_id) + '</b>' +
+          (u.instagram_connected ? ' &middot; Instagram: <b>@' + esc(u.ig_username || 'connected') + '</b>' : ' &middot; No Instagram account connected yet') + '</div>'
+        : '<div class="muted">No Facebook Page is linked yet. Connect the Legenddary SparkPrep Page in Upload-Post, then click Refresh connection.</div>') +
+      '</div>' : '') +
+    (u.last_error ? '<div style="color:var(--red);margin-top:4px">' + esc(u.last_error) + '</div>' : '') +
+    (u.token_error ? '<div style="color:var(--red);margin-top:4px">' + esc(u.token_error) + '</div>' : '');
+  document.getElementById('upRefreshBtn').disabled = !u.api_key_set;
+  document.getElementById('upDisconnectBtn').style.display = u.api_key_set ? '' : 'none';
+}
+
 function renderSocial(d) {
   socialState = d;
   renderMeta(d);
+  renderUploadPost(d);
   const s = d.settings || {}, c = d.counts || {};
   const channels = d.channels || s.channels || [];
   const connectedCount = channels.filter(ch => ch.connected).length;
@@ -556,7 +604,7 @@ function renderSocial(d) {
     esc(d.active_approvals || 0) + ' active meeting approval(s) &middot; ' +
     esc(c.published || 0) + ' published, ' + esc(c.needs_approval || 0) + ' need approval, ' +
     esc(c.ready || 0) + ' ready, ' + esc(c.not_connected || 0) + ' not connected, ' + esc(c.failed || 0) + ' failed</span>' +
-    (!s.configured ? '<div class="small" style="color:var(--gold)">Not connected: connect Facebook &amp; Instagram directly above, or add a webhook for other channels. Until then, LSF approves posts but does not send them.</div>' : '');
+    (!s.configured ? '<div class="small" style="color:var(--gold)">Not connected: connect Facebook &amp; Instagram with Upload-Post above (no Meta app), or directly with Meta, or add a webhook for other channels. Until then, LSF approves posts but does not send them.</div>' : '');
   document.getElementById('socialEnabled').checked = !!s.enabled;
   document.getElementById('socialAuto').checked = !!s.auto_post;
   document.getElementById('socialWebhook').value = s.webhook_url || '';
@@ -566,7 +614,7 @@ function renderSocial(d) {
     const conn = (s.channel_connections || {})[ch.key] || {};
     return '<div class="row" style="align-items:flex-end;border-top:1px solid var(--line);padding-top:6px;margin-top:6px">' +
       '<div style="flex:2;min-width:220px"><label>' + esc(ch.label) + ' webhook ' +
-      (ch.connected ? (ch.direct ? pill('direct connected', 'ok') : pill(ch.own_webhook ? 'own webhook' : 'shared webhook', 'ok')) : pill('not connected', 'pending')) + '</label>' +
+      (ch.connected ? (ch.direct ? pill(ch.upload_post && !ch.meta_direct ? 'Upload-Post connected' : 'direct connected', 'ok') : pill(ch.own_webhook ? 'own webhook' : 'shared webhook', 'ok')) : pill('not connected', 'pending')) + '</label>' +
       '<input type="text" data-channel-url="' + esc(ch.key) + '" value="' + esc(conn.webhook_url || '') + '" placeholder="https://... (leave blank to use shared webhook)"></div>' +
       '<div style="flex:1;min-width:160px"><label>Tool token (optional; blank keeps saved)</label>' +
       '<input type="password" data-channel-token="' + esc(ch.key) + '" autocomplete="new-password" placeholder="Only if your tool shows one"></div></div>';
@@ -589,11 +637,12 @@ function renderSocial(d) {
     '</details>').join('') : '<div class="muted small">No LSF social posts yet. Promotions writes posts each cycle; ready posts appear here.</div>';
 }
 
-async function postSocial(path, body) {
+async function postSocial(path, body, msgId) {
+  const msgEl = document.getElementById(msgId || 'socialMsg');
   const r = await api('/social' + path, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body || {})});
   const d = await r.json().catch(() => ({}));
-  if (!r.ok) { document.getElementById('socialMsg').textContent = d.detail || ('Social request failed (' + r.status + ')'); return null; }
-  document.getElementById('socialMsg').textContent = 'Saved.';
+  if (!r.ok) { if (msgEl) msgEl.textContent = d.detail || ('Social request failed (' + r.status + ')'); return null; }
+  if (msgEl) msgEl.textContent = 'Saved.';
   renderSocial(d);
   return d;
 }
@@ -604,6 +653,59 @@ async function loadSocial() {
   const d = await r.json();
   renderSocial(d);
 }
+
+document.getElementById('upSaveBtn').addEventListener('click', async () => {
+  const msg = document.getElementById('upMsg');
+  const btn = document.getElementById('upSaveBtn');
+  const key = (document.getElementById('upApiKey').value || '').trim();
+  if (!key) { msg.textContent = 'Paste your Upload-Post API key first.'; return; }
+  btn.disabled = true;
+  msg.textContent = 'Checking the key and finding your Page...';
+  try {
+    const d = await postSocial('/uploadpost/config', {api_key: key}, 'upMsg');
+    if (d) {
+      document.getElementById('upApiKey').value = '';
+      const u = d.upload_post || {};
+      msg.textContent = 'Saved. ' +
+        (u.facebook_connected ? 'Facebook Page ' + (u.page_name || u.page_id) + ' is connected. ' : 'No Facebook Page is linked yet. ') +
+        (u.instagram_connected ? 'Instagram @' + (u.ig_username || 'connected') + ' is connected.' : 'Instagram is not connected yet.');
+    }
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+document.getElementById('upRefreshBtn').addEventListener('click', async () => {
+  const msg = document.getElementById('upMsg');
+  const btn = document.getElementById('upRefreshBtn');
+  btn.disabled = true;
+  msg.textContent = 'Checking the Upload-Post connection...';
+  try {
+    const d = await postSocial('/uploadpost/config', {}, 'upMsg');
+    if (d) {
+      const u = d.upload_post || {};
+      msg.textContent = 'Checked. ' +
+        (u.facebook_connected ? 'Page: ' + (u.page_name || u.page_id) + '. ' : 'No Facebook Page linked. ') +
+        (u.instagram_connected ? 'Instagram connected.' : 'Instagram not connected.');
+    }
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+document.getElementById('upDisconnectBtn').addEventListener('click', async () => {
+  const msg = document.getElementById('upMsg');
+  if (!confirm('Disconnect Upload-Post and delete the saved API key from SparkPrep?')) return;
+  const btn = document.getElementById('upDisconnectBtn');
+  btn.disabled = true;
+  msg.textContent = 'Disconnecting Upload-Post...';
+  try {
+    const d = await postSocial('/uploadpost/disconnect', {}, 'upMsg');
+    if (d) msg.textContent = 'Upload-Post disconnected. The saved API key was cleared.';
+  } finally {
+    btn.disabled = false;
+  }
+});
 
 document.getElementById('metaSaveBtn').addEventListener('click', async () => {
   const msg = document.getElementById('metaMsg');
