@@ -20,7 +20,7 @@ export function googleApiKey(): string {
 }
 
 export function deepgramApiKey(): string {
-  return (process.env.DEEPGRAM_API_KEY || '').trim();
+  return (process.env.DEEPGRAM_API_KEY || process.env.deepend_api_key || '').trim();
 }
 
 export function ensureDataDirs(): void {
