@@ -20,7 +20,7 @@ COMPANY_BRIEF = (
     "error is saved to the failure log with its request ID. Users can reset a forgotten password by email "
     "(one-time link, 1 hour, Resend free plan); the owner saves the mail key and sender at /admin/email. "
     "The marketing, promotions, sales, acquisitions and leads team is Legenddary Spark Force (the LSF Department). "
-    "The Second Brain uses a free Groq model for Marketing and Promotions only; Sales, Acquisitions & Leads "
+    "The Second Brain uses a free Groa model for Marketing and Promotions only; Sales, Acquisitions & Leads "
     "and the Second Brain use the rules engine or an opted-in private model. "
     "Sales drafts human-reviewed outreach emails; the owner reviews, edits and sends them from the Second Brain "
     "dashboard. No sales email sends automatically. Reports show every department's full findings, "
@@ -29,14 +29,18 @@ COMPANY_BRIEF = (
     "Legenddary Spark Force (the LSF Department) has its own social media presence on Facebook, Instagram, "
     "TikTok, X, YouTube, LinkedIn and author forums. Promotions posts LSF messages without per-post owner "
     "sign-off when the post passes the SparkPrep brand policy or matches a campaign approved in a meeting. "
-    "For the Facebook Page and Instagram, the owner has two connection choices inside SparkPrep: the simple "
-    "Upload-Post connection (the owner signs in to Upload-Post, connects the Facebook Page and Instagram there, "
-    "and saves the Upload-Post API key encrypted in SparkPrep; no Meta developer app is needed), or a direct "
-    "Meta connection with the owner's own Meta app and Facebook Login that stores an encrypted Page token. "
-    "Facebook and Instagram posts then publish from SparkPrep. Other channels use a shared webhook "
-    "or per-channel webhooks. The owner can publish any approved Promotions item from the LSF Social panel "
-    "with one click. Instagram, TikTok and YouTube also need an image or video URL. Sales emails remain "
-    "human-reviewed: the owner clicks Send for each sales email. " 
+    "For social publishing, the owner has two connection choices inside SparkPrep: the simple "
+    "Upload-Post connection (the owner signs in to Upload-Post, connects the Facebook Page, Instagram, TikTok, "
+    "X, YouTube and LinkedIn accounts there, and saves the Upload-Post API key encrypted in SparkPrep; no Meta "
+    "developer app or other developer app is needed), or a direct Meta connection for the Facebook Page and "
+    "Instagram with the owner's own Meta app and Facebook Login that stores an encrypted Page token. "
+    "Facebook, Instagram, TikTok, X, YouTube and LinkedIn posts then publish from SparkPrep. Text posts go to "
+    "Facebook, X and LinkedIn. Photo posts go to Facebook, Instagram, TikTok, X and LinkedIn. Video posts go to "
+    "all six channels, and YouTube needs a video URL. TikTok posting needs an Upload-Post paid plan; the free "
+    "plan gives 10 uploads a month across the connected platforms. Author forums and any channel not connected "
+    "in Upload-Post use a shared webhook or per-channel webhooks. The owner can publish any approved Promotions "
+    "item from the LSF Social panel with one click. Instagram, TikTok and YouTube also need an image or video URL. "
+    "Sales emails remain human-reviewed: the owner clicks Send for each sales email. " 
     "The Second Brain is a read-only overseer. It observes all departments, analyzes evidence, reports errors "
     "and concerns, and recommends recourse. It never changes numbers, leads, sales, prices, content or "
     "department data. "
@@ -140,7 +144,7 @@ AGENTS: list[AgentDef] = [
     AgentDef(
         "acq-1", "Lead Classifier", "Lead Classifier (Leads sub-division)", "acquisitions", "agent", "leads-asst",
         "Classify new leads into buckets: hot, warm, cold, nurture. Give each lead a score 0-100, tags, a reason "
-        "and a next action. Hot leads must be tagged clearly and sent to the vault quickly.",
+        "and a next action. Hot leads must be tagged clearly and routed to the vault quickly.",
     ),
     AgentDef(
         "acq-2", "Lead Qualifier", "Lead Qualifier (Leads sub-division)", "acquisitions", "agent", "leads-asst",
