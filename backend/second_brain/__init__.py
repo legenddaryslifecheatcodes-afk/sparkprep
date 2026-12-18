@@ -4,6 +4,8 @@ Wired through brain_api.py (which server.py imports):
   - build_router(db, get_current_user, is_admin_user) -> mounted under /api/second-brain
   - ensure_ready(db) / start_scheduler(db) on startup, stop_scheduler() on shutdown
 """
+from . import dashboard_ui as _dashboard_ui
+_dashboard_ui.apply()
 from .api import build_router as _build_router
 from .seo_api import build_seo_router
 from .social_api import build_social_router
