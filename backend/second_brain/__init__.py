@@ -12,6 +12,7 @@ _dashboard_ui.apply()
 from . import social_archive as _social_archive
 _social_archive.apply_dashboard()
 from .api import build_router as _build_router
+from .brain_lite_api import build_brain_lite_router
 from .seo_api import build_seo_router
 from .social_api import build_social_router
 from .orchestrator import (
@@ -39,6 +40,7 @@ async def ensure_ready(db) -> int:
 def build_router(db, get_current_user, is_admin_user):
     """Base Second Brain routes plus owner-only SEO and social routes."""
     router = _build_router(db, get_current_user, is_admin_user)
+    router.include_router(build_brain_lite_router(db, get_current_user, is_admin_user))
     router.include_router(build_seo_router(db, get_current_user, is_admin_user))
     router.include_router(build_social_router(db, get_current_user, is_admin_user))
     return router
