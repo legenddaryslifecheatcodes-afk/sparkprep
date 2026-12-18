@@ -9,12 +9,14 @@ Wired through brain_api.py (which server.py imports):
 """
 from . import dashboard_ui as _dashboard_ui
 _dashboard_ui.apply()
+from . import social_archive as _social_archive
+_social_archive.apply_dashboard()
 from .api import build_router as _build_router
 from .seo_api import build_seo_router
 from .social_api import build_social_router
 from .orchestrator import (
     collect_metrics,
-    ensure_ready,
+    ensure_ready as _ensure_ready,
     is_running,
     run_brain_report,
     run_cycle,
@@ -23,6 +25,15 @@ from .orchestrator import (
     stop_scheduler,
 )
 from .org import EMPTY_POSITION_COUNT, FILLED_POSITION_COUNT, POSITIONS, TEAM_SIZE, TEAMS
+
+_social_archive.install()
+
+
+async def ensure_ready(db) -> int:
+    """Run the base Second Brain startup work, then archive legacy social drafts once."""
+    result = await _ensure_ready(db)
+    await _social_archive.archive_once(db)
+    return result
 
 
 def build_router(db, get_current_user, is_admin_user):
