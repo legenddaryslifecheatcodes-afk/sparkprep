@@ -19,7 +19,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
 SITE_HOSTS = ("sparkprep.legenddary.com", "sparkprep-live.pages.dev", "sparkprepfinal.pages.dev", "localhost")
 MAX_HITS_PER_IP_PER_HOUR = 300   # a real reader never gets close; stops one script filling the database
@@ -118,6 +118,40 @@ def visitor_kind(ua: str, webdriver: bool = False, *, owner: bool = False, secon
     if is_bot(ua, webdriver):
         return "crawler" if bot_name(ua) in CRAWLER_NAMES else "bot"
     return "real_user"
+
+
+# Test emails never count as real leads or real free checks. Reserved domains and common test names are enough;
+# real owners can still test the forms and see their rows in the raw database.
+TEST_EMAIL_DOMAINS = ("example.com", "example.org", "example.net", "test.com", "test.org", "localhost")
+TEST_LOCAL_HINTS = ("sparktest", "diag-test", "claude-test", "ux-review", "qa.", "qa_", "qa-")
+
+
+def is_test_email(email: str) -> bool:
+    value = (email or "").strip().lower()
+    if "@" not in value:
+        return False
+    local, _, domain = value.partition("@")
+    if domain in TEST_EMAIL_DOMAINS or domain.endswith((".test", ".invalid", ".example")):
+        return True
+    return any(local.startswith(hint) or hint in local for hint in TEST_LOCAL_HINTS)
+
+
+def is_test_lead(lead: dict) -> bool:
+    if not isinstance(lead, dict):
+        return False
+    if lead.get("is_test") or lead.get("excluded") or lead.get("test"):
+        return True
+    return is_test_email(lead.get("email") or lead.get("claimed_email") or "")
+
+
+def is_real_pageview(doc: dict) -> bool:
+    """True only for a page view from a real outside visitor (never owner, Second Brain or a bot)."""
+    if not isinstance(doc, dict):
+        return False
+    if doc.get("event", "pageview") != "pageview" or doc.get("bot") or doc.get("excluded"):
+        return False
+    kind = doc.get("visitor_kind") or "real_user"
+    return kind == "real_user"
 
 
 def device(ua: str) -> str:
@@ -220,7 +254,22 @@ def build_router(*, db, require_admin, client_ip, admin_email=None) -> APIRouter
             async for doc in db.pageviews.find({"day": d}):
                 doc.pop("_id", None)
                 docs.append(doc)
-        return await summarize(db, docs, day_list, now)
+        return await summarize(db, docs, day_list, now, admin_email=current_admin())
+
+    @router.post("/admin/traffic/mark-owner")
+    async def mark_owner_visits(payload: dict = Body(default={}), _: dict = Depends(require_admin)):
+        """Owner-only cleanup: mark known owner/internal visitor hashes so they never count as real traffic."""
+        raw = payload.get("visitor_ids") if isinstance(payload, dict) else []
+        ids = sorted({str(v).strip()[:64] for v in (raw or []) if str(v).strip()})[:200]
+        if not ids:
+            raise HTTPException(400, "visitor_ids is required")
+        reason = str((payload or {}).get("reason") or "owner visit")[:160]
+        update = {"$set": {"visitor_kind": "owner", "excluded": True, "exclude_reason": "owner",
+                           "owner_marked_at": datetime.now(timezone.utc).isoformat(), "owner_marked_reason": reason}}
+        pv = await db.pageviews.update_many({"visitor": {"$in": ids}}, update)
+        trouble = await db.site_trouble.update_many({"visitor": {"$in": ids}}, update)
+        return {"ok": True, "visitor_ids": ids, "pageviews_marked": int(getattr(pv, "modified_count", 0)),
+                "trouble_marked": int(getattr(trouble, "modified_count", 0))}
 
     import password_reset
     router.include_router(password_reset.build_router(db=db, require_admin=require_admin))
@@ -229,16 +278,24 @@ def build_router(*, db, require_admin, client_ip, admin_email=None) -> APIRouter
     return router
 
 
-async def summarize(db, docs, day_list, now):
+async def summarize(db, docs, day_list, now, admin_email=""):
+    admin = (admin_email or "").strip().lower()
+
     def kind(d):
         return d.get("visitor_kind") or ("bot" if d.get("bot") else "real_user")
 
-    humans = [d for d in docs if kind(d) == "real_user"]
+    def real(d):
+        return kind(d) == "real_user" and not d.get("excluded")
+
+    humans = [d for d in docs if real(d)]
     bots = [d for d in docs if kind(d) in ("bot", "crawler")]
     views = [d for d in humans if d.get("event") == "pageview"]
     by_kind = {}
     for name in ("real_user", "owner", "second_brain", "crawler", "bot"):
-        rows = [d for d in docs if kind(d) == name and d.get("event") == "pageview"]
+        if name == "real_user":
+            rows = [d for d in docs if real(d) and d.get("event") == "pageview"]
+        else:
+            rows = [d for d in docs if kind(d) == name and d.get("event") == "pageview"]
         by_kind[name] = {"visitors": len({(d["day"], d["visitor"]) for d in rows}), "page_views": len(rows)}
     per_day = {d: {"day": d, "visitors": set(), "views": 0, "bots": 0} for d in day_list}
     for d in views:
@@ -266,12 +323,19 @@ async def summarize(db, docs, day_list, now):
     start = day_list[0]
     signups, free_audits, emails = 0, 0, Counter()
     async for u in db.users.find({}):
-        if not u.get("is_guest") and str(u.get("created_at", ""))[:10] >= start:
+        email = (u.get("email") or "").strip().lower()
+        if u.get("is_guest") or is_test_email(email) or (admin and email == admin):
+            continue
+        if str(u.get("created_at", ""))[:10] >= start:
             signups += 1
     async for c in db.free_audit_claims.find({}):
+        if is_test_email(c.get("email") or c.get("claimed_email") or ""):
+            continue
         if str(c.get("claimed_at", ""))[:10] >= start:
             free_audits += 1
     async for lead in db.leads.find({}):
+        if is_test_email(lead.get("email") or ""):
+            continue
         if str(lead.get("first_seen", ""))[:10] >= start:
             emails[(lead.get("sources") or ["unknown"])[0]] += 1
 
