@@ -1,0 +1,21 @@
+name: Apply registered users count fix
+on:
+  push:
+    paths:
+      - ".github/workflows/regfix.yml"
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply fix, compile, commit and push
+        run: |
+          python3 .github/apply_fix.py
+          python3 -m py_compile backend/traffic.py backend/second_brain/core.py backend/brain_api.py
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add backend/traffic.py backend/second_brain/core.py backend/brain_api.py
+          git commit -m "Count only outside users as registered users"
+          git push origin HEAD:main
