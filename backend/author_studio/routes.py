@@ -5,8 +5,8 @@ and $inc are used, so it runs the same on MongoDB and on the in-memory dev datab
 
 Who can do what:
 - Members (active $9.99/month membership) and the owner can create and change everything.
-- Anyone who once was a member can still open and download what they stored (files are never held hostage),
-  but can't add or change anything until they rejoin.
+- A former member can still open and download what they stored for 30 days, but can't add or change anything
+  until they rejoin. After that it is erased.
 """
 from __future__ import annotations
 
@@ -25,8 +25,8 @@ from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 import site_insights
-from book_pass import entitlements as ent
-from book_pass.config import MEMBER_LIBRARY_GRACE_DAYS
+from book_pass import badges, entitlements as ent
+from book_pass.config import FOUNDING_MEMBERS, MEMBER_LIBRARY_GRACE_DAYS
 
 from . import config as C
 from . import library as L
@@ -339,11 +339,27 @@ def build_router(*, db, get_current_user, stripe, data_dir: Path, is_admin) -> A
         member = await _member(user)
         used = await _used_bytes(user["id"])
         erase_at = None if member else await ent.library_erase_at(db, user["id"])
-        return {"member": member, "erase_at": ent.iso(erase_at) if erase_at else None,
+        badge = await badges.badge_for(db, user["id"]) if member else None
+        if member and not badge:                 # the owner: a badge to look at, but never one of the 100 numbers
+            badge = {"number": None, "founding": True, "seen": bool(user.get("studio_welcome_seen_at"))}
+        return {"member": member, "badge": badge, "erase_at": ent.iso(erase_at) if erase_at else None,
                 "grace_days": MEMBER_LIBRARY_GRACE_DAYS, "has_books": await db.studio_books.count_documents({"user_id": user["id"]}) > 0,
                 "storage": {"used_bytes": used, "quota_bytes": C.QUOTA_MB * 1024 * 1024, "where": storage.kind,
                             "max_file_mb": C.MAX_FILE_MB},
                 "folders": C.FOLDERS, "checklist": C.CHECKLIST, "readiness_steps": C.READINESS_STEPS}
+
+    @router.post("/welcome-seen")
+    async def welcome_seen(user: dict = Depends(get_current_user)):
+        """The big entrance plays by itself once; after that only when they click their badge."""
+        when = _now()
+        await badges.mark_seen(db, user["id"], when)
+        await db.users.update_one({"_id": ObjectId(user["id"])}, {"$set": {"studio_welcome_seen_at": when}})
+        return {"ok": True}
+
+    @router.get("/founding")
+    async def founding():
+        """Public: how many of the first 100 spots are really left."""
+        return {"total": FOUNDING_MEMBERS, "left": await badges.founding_left(db)}
 
     @router.get("/books")
     async def list_books(user: dict = Depends(get_current_user)):

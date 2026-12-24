@@ -3754,6 +3754,7 @@ async def payment_status(session_id: str):
         "status": record["status"],
         "payment_status": record["payment_status"],
         "tier": record.get("tier"),
+        "plan": record.get("plan"),
     }
 
 

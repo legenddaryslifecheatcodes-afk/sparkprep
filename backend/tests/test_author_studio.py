@@ -315,3 +315,49 @@ def test_library_articles_are_members_only_and_match_the_step(client, ending):
     assert all(s in slugs for v in server.author_studio.config.STEP_HELP.values() for s in v)
     helps = client.get(f"/api/studio/books/{ending[1]}").json()["step_help"]
     assert [h["slug"] for h in helps] == ["finish-your-first-draft"]
+
+
+# ---------------------------------------------------------------- member badges
+@pytest.fixture
+def no_members():
+    server.db.book_subscriptions._docs.clear()
+    server.db.member_badges._docs.clear()
+    yield server.db
+    server.db.book_subscriptions._docs.clear()
+    server.db.member_badges._docs.clear()
+
+
+def test_badges_are_numbered_in_order_and_the_first_100_are_founding(client, no_members):
+    from book_pass import badges
+    db = no_members
+
+    async def go():
+        for i in range(1, 103):
+            await db.book_subscriptions.insert_one({
+                "subscription_id": f"sub_{i}", "user_id": f"u{i}", "plan": "member", "status": "active",
+                "created_at": f"2026-12-24T00:{i // 60:02}:{i % 60:02}+00:00"})
+        await asyncio.gather(*(badges.badge_for(db, f"u{i}") for i in range(102, 0, -1)))     # all at the same moment
+        got = [await badges.badge_for(db, f"u{i}") for i in range(1, 103)]
+        assert [b["number"] for b in got] == list(range(1, 103))
+        assert [b["founding"] for b in got] == [True] * 100 + [False] * 2
+        assert await badges.founding_left(db) == 0
+        # leaving doesn't free a number, and coming back keeps the same one
+        await db.book_subscriptions.update_one({"user_id": "u5"}, {"$set": {"status": "canceled"}})
+        await db.book_subscriptions.insert_one({"subscription_id": "sub_again", "user_id": "u5", "plan": "member",
+                                                "status": "active", "created_at": "2027-05-01T00:00:00+00:00"})
+        await badges.ensure_badges(db)
+        assert (await badges.badge_for(db, "u5"))["number"] == 5
+        assert await db.member_badges.count_documents({}) == 102
+    asyncio.run(go())
+
+
+def test_new_member_sees_the_entrance_once(client, no_members):
+    assert client.get("/api/studio/founding").json() == {"total": 100, "left": 100}
+    asyncio.run(ent.register_subscription(server.db, user_id=uid(), subscription_id="sub_b", plan="member"))
+    assert client.get("/api/studio/status").json()["badge"] == {"number": 1, "founding": True, "seen": False}
+    assert client.get("/api/studio/founding").json()["left"] == 99
+    client.post("/api/studio/welcome-seen")
+    assert client.get("/api/studio/status").json()["badge"]["seen"] is True
+    server.db.book_subscriptions._docs.clear()
+    server.db.member_badges._docs.clear()
+    assert client.get("/api/studio/status").json()["badge"] is None
