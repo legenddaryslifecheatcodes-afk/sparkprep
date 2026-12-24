@@ -15,7 +15,8 @@ from pydantic import BaseModel, Field
 from book_pass.badges import BadName, clean_wall_name, joined_day
 
 TOTAL = 30
-MIN_CENTS = 50_000
+MIN_CENTS = 50_000                      # what a place on the wall takes
+GIFT_MIN_CENTS = 100                    # any smaller amount is welcome too, without a place on the wall
 MAX_CENTS = 2_500_000                   # a typing slip (an extra zero or two) should not reach the card
 CHECKOUT_MINUTES = 31                   # a place is held this long while someone pays (Stripe's shortest is 30)
 
@@ -48,6 +49,8 @@ async def add(db, *, name: Optional[str], session_id: Optional[str] = None, by_h
 
 async def on_paid(db, record: dict) -> None:
     """Stripe confirmed the money (webhook or their return to the site; safe to repeat)."""
+    if record["amount"] < MIN_CENTS:
+        return                          # a smaller gift: thank you, but no nameplate
     await add(db, name=record.get("wall_name"), session_id=record["session_id"])
 
 
@@ -58,7 +61,7 @@ async def places_left(db) -> int:
 async def _being_paid(db) -> int:
     since = (_now() - timedelta(minutes=CHECKOUT_MINUTES + 4)).isoformat()
     return len([1 async for t in db.payment_transactions.find({"product": "supporter", "payment_status": "pending"})
-                if (t.get("created_at") or "") > since])
+                if t["amount"] >= MIN_CENTS and (t.get("created_at") or "") > since])
 
 
 class ContributeIn(BaseModel):
@@ -92,7 +95,7 @@ def build_router(*, db, stripe, get_current_user, is_admin) -> APIRouter:
         """Public. Names their owners chose to show and the day they gave. Never an amount."""
         rows = sorted([s async for s in db.supporters.find({})], key=lambda s: s["_id"])
         named = [s["_id"] for s in rows if s.get("name")]
-        return {"total": TOTAL, "left": await places_left(db), "min_cents": MIN_CENTS, "max_cents": MAX_CENTS,
+        return {"total": TOTAL, "left": await places_left(db), "min_cents": MIN_CENTS, "gift_min_cents": GIFT_MIN_CENTS, "max_cents": MAX_CENTS,
                 "newest": max(named) if named else None,
                 "supporters": [{"number": s["_id"], "name": s.get("name"),
                                 "joined": joined_day(s["joined_at"]) if s.get("name") else None} for s in rows]}
@@ -101,21 +104,23 @@ def build_router(*, db, stripe, get_current_user, is_admin) -> APIRouter:
     async def contribute(payload: ContributeIn):
         from book_pass.purchases import _stripe_ready, safe_origin
         _stripe_ready(stripe)
-        if not MIN_CENTS <= payload.amount_cents <= MAX_CENTS:
-            raise HTTPException(400, f"Please choose an amount from ${MIN_CENTS // 100:,} to ${MAX_CENTS // 100:,}.")
-        name = _name(payload.name)
+        if not GIFT_MIN_CENTS <= payload.amount_cents <= MAX_CENTS:
+            raise HTTPException(400, f"Please choose an amount from ${GIFT_MIN_CENTS // 100:,} to ${MAX_CENTS // 100:,}.")
+        place = payload.amount_cents >= MIN_CENTS
+        name = _name(payload.name) if place else None
         left = await places_left(db)
-        if left <= 0:
+        if place and left <= 0:
             raise HTTPException(409, f"All {TOTAL} Founding Supporter places are taken. Thank you.")
-        if left <= await _being_paid(db):
+        if place and left <= await _being_paid(db):
             raise HTTPException(409, "Someone is paying for the last place right now. Please try again in half an hour.")
         site = safe_origin(payload.origin_url)
         try:
             session = await asyncio.to_thread(
                 stripe.checkout.Session.create, mode="payment", payment_method_types=["card"], submit_type="pay",
                 line_items=[{"quantity": 1, "price_data": {"currency": "usd", "unit_amount": payload.amount_cents, "product_data": {
-                    "name": "SparkPrep Founding Supporter contribution",
-                    "description": "Helps build and run Legenddary SparkPrep. Includes your numbered nameplate on the Founding Supporters wall."}}}],
+                    "name": "SparkPrep Founding Supporter contribution" if place else "SparkPrep supporter contribution",
+                    "description": "Helps build and run Legenddary SparkPrep. " + ("Includes your numbered nameplate on the Founding Supporters wall."
+                                                                                if place else "Does not include a place on the Founding Supporters wall.")}}}],
                 success_url=f"{site}/supporters?session_id={{CHECKOUT_SESSION_ID}}", cancel_url=f"{site}/supporters",
                 metadata={"product": "supporter"}, expires_at=int(_now().timestamp()) + CHECKOUT_MINUTES * 60)
         except stripe.error.StripeError as e:
@@ -130,6 +135,9 @@ def build_router(*, db, stripe, get_current_user, is_admin) -> APIRouter:
         """For the supporter coming back from paying: which nameplate is theirs."""
         s = await db.supporters.find_one({"session_id": session_id})
         if not s:
+            t = await db.payment_transactions.find_one({"session_id": session_id, "product": "supporter", "payment_status": "paid"})
+            if t and t["amount"] < MIN_CENTS:
+                return {"number": None, "name": None}
             raise HTTPException(404, "Not found")
         return {"number": s["_id"], "name": s.get("name")}
 

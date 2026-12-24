@@ -78,11 +78,21 @@ def test_coming_back_to_the_site_works_without_the_webhook(client, made):
 
 
 def test_amount_and_name_rules(client, made):
-    assert give(client, 499).status_code == 400 and give(client, 25001).status_code == 400
+    assert give(client, 0).status_code == 400 and give(client, 25001).status_code == 400
     assert give(client, 500, "www.spam.com").status_code == 400 and not made
     assert give(client, 500, "").status_code == 200
     pay(client, made, "cs_1")
     assert client.get("/api/supporters").json()["supporters"] == [{"number": 1, "name": None, "joined": None}]
+
+
+def test_a_smaller_gift_is_accepted_but_gets_no_nameplate(client, made):
+    assert give(client, 499).status_code == 200
+    assert "Does not include" in made["cs_1"]["kw"]["line_items"][0]["price_data"]["product_data"]["description"]
+    assert client.get("/api/supporters/paid/cs_1").status_code == 404           # not paid yet
+    pay(client, made, "cs_1"); client.get("/api/payments/status/cs_1")
+    w = client.get("/api/supporters").json()
+    assert w["supporters"] == [] and w["left"] == 30
+    assert client.get("/api/supporters/paid/cs_1").json() == {"number": None, "name": None}
 
 
 def test_there_are_only_ever_30(client, made):
@@ -90,10 +100,11 @@ def test_there_are_only_ever_30(client, made):
         asyncio.run(supporters.add(server.db, name=f"Person {i}x"))
     assert give(client).status_code == 200                                     # paying for the last place
     assert give(client).status_code == 409                                     # so nobody else can be charged for it
+    assert give(client, 25).status_code == 200                                 # a small gift needs no place
     old = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
     asyncio.run(server.db.payment_transactions.update_one({"session_id": "cs_1"}, {"$set": {"created_at": old}}))
     assert give(client).status_code == 200                                     # they never paid: it opened up again
-    pay(client, made, "cs_2")
+    pay(client, made, "cs_3")
     assert give(client).status_code == 409 and client.get("/api/supporters").json()["left"] == 0
 
 
