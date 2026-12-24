@@ -12,8 +12,8 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from .config import (BOOK_PASS_PRICE_CENTS, MEMBER_BOOK_PRICE_CENTS, MEMBERSHIP_PLAN, PASS_WINDOW_DAYS,
-                     PAID_EFFECTIVE_TIER, PLANS)
+from .config import (BOOK_PASS_PRICE_CENTS, MEMBER_BOOK_PRICE_CENTS, MEMBER_LIBRARY_GRACE_DAYS, MEMBERSHIP_PLAN,
+                     PASS_WINDOW_DAYS, PAID_EFFECTIVE_TIER, PLANS)
 
 
 class NoCredit(Exception):
@@ -193,13 +193,84 @@ async def refresh_member_status(db, stripe, user_id: str, *, max_age_hours: floa
         except Exception:  # noqa: BLE001 - Stripe down / slow / unknown id: keep what we have
             continue
         new_status = "active" if status in ("active", "trialing") else (status or "canceled")
-        await db.book_subscriptions.update_one({"subscription_id": sub_id},
-                                               {"$set": {"status": new_status, "verified_at": iso(now)}})
+        upd = {"status": new_status, "verified_at": iso(now), "cancel_at": _cancel_at(live)}
+        if new_status in ENDED_STATUSES:
+            upd["ended_at"] = iso(now)            # the 30 library days count from when we could first tell them
+        await db.book_subscriptions.update_one({"subscription_id": sub_id}, {"$set": upd})
+    from . import badges
+    await badges.count_paid_months(db, stripe, user_id)     # founding members: how close to "for life"
+
+
+# ------------------------------------------------------------------ cancelling, and the 30 library days after it
+ENDED_STATUSES = ("canceled", "incomplete_expired")
+
+
+def _cancel_at(live) -> Optional[str]:
+    """When a membership set to cancel really ends (the end of the month already paid for), or None."""
+    ts = _get(live, "cancel_at")
+    return iso(datetime.fromtimestamp(int(ts), tz=timezone.utc)) if ts else None
+
+
+class NoMembership(Exception):
+    pass
+
+
+async def set_membership_cancel(db, stripe, user_id: str, cancel: bool) -> Optional[str]:
+    """The member's own Cancel button (cancel=True) or "Keep my membership" (False). The membership runs to the
+    end of the month they already paid for. Returns that end date, or None when it keeps renewing."""
+    import asyncio
+    live = None
+    async for s in db.book_subscriptions.find({"user_id": user_id, "plan": MEMBERSHIP_PLAN}):
+        if s.get("status") in ENDED_STATUSES:
+            continue
+        live = await asyncio.to_thread(stripe.Subscription.modify, s["subscription_id"], cancel_at_period_end=cancel)
+        await db.book_subscriptions.update_one({"subscription_id": s["subscription_id"]},
+                                               {"$set": {"cancel_at": _cancel_at(live)}})
+    if live is None:
+        raise NoMembership()
+    return _cancel_at(live)
+
+
+async def library_erase_at(db, user_id: str) -> Optional[datetime]:
+    """When a former member's Author Studio books and files are erased: 30 days after the membership ended.
+    None while any membership is active or only has a failed payment, or when there never was one."""
+    ended = []
+    async for s in db.book_subscriptions.find({"user_id": user_id, "plan": MEMBERSHIP_PLAN}):
+        if s.get("status", "active") not in ENDED_STATUSES:
+            return None
+        if not s.get("ended_at"):                 # ended before this rule existed: they get their full 30 days
+            s["ended_at"] = iso(now_utc())
+            await db.book_subscriptions.update_one({"subscription_id": s["subscription_id"]},
+                                                   {"$set": {"ended_at": s["ended_at"]}})
+        ended.append(parse(s["ended_at"]))
+    return max(ended) + timedelta(days=MEMBER_LIBRARY_GRACE_DAYS) if ended else None
+
+
+async def membership_surely_over(db, stripe, user_id: str) -> bool:
+    """Asked right before anything is erased: does Stripe itself say every membership of theirs is over?
+    Any doubt (Stripe can't be reached, an id we don't know) means no, so nothing is erased."""
+    import asyncio
+    seen = 0
+    async for s in db.book_subscriptions.find({"user_id": user_id, "plan": MEMBERSHIP_PLAN}):
+        try:
+            live = await asyncio.wait_for(asyncio.to_thread(stripe.Subscription.retrieve, s["subscription_id"]), 10)
+        except Exception:  # noqa: BLE001
+            return False
+        status = _get(live, "status")
+        if status not in ENDED_STATUSES:
+            if status in ("active", "trialing"):
+                await db.book_subscriptions.update_one({"subscription_id": s["subscription_id"]},
+                                                       {"$set": {"status": "active", "ended_at": None}})
+            return False
+        seen += 1
+    return seen > 0
 
 
 async def book_price_cents(db, user_id: str) -> int:
     """What ONE book costs this customer right now: the member price while a membership is active."""
-    return MEMBER_BOOK_PRICE_CENTS if await is_member(db, user_id) else BOOK_PASS_PRICE_CENTS
+    from . import badges
+    price = MEMBER_BOOK_PRICE_CENTS if await is_member(db, user_id) else BOOK_PASS_PRICE_CENTS
+    return badges.founding_price(price) if await badges.has_discount(db, user_id) else price
 
 
 async def summary(db, user_id: str, now: Optional[datetime] = None) -> dict:
@@ -216,10 +287,16 @@ async def summary(db, user_id: str, now: Optional[datetime] = None) -> dict:
                             "seconds_left": int((ends - now).total_seconds())})
     sub = None
     async for s in db.book_subscriptions.find({"user_id": user_id}):
-        sub = {"plan": s.get("plan"), "status": s.get("status"), "plan_name": PLANS.get(s.get("plan"), {}).get("name")}
+        if sub and sub["status"] == "active" and s.get("status") != "active":
+            continue                              # an old ended membership never hides the active one
+        sub = {"plan": s.get("plan"), "status": s.get("status"), "plan_name": PLANS.get(s.get("plan"), {}).get("name"),
+               "cancel_at": s.get("cancel_at")}
+    from . import badges
     member = await is_member(db, user_id)
-    return {"available_books": available, "active_windows": windows, "subscription": sub, "is_member": member,
-            "book_price_cents": MEMBER_BOOK_PRICE_CENTS if member else BOOK_PASS_PRICE_CENTS}
+    f = await badges.founder_status(db, user_id)
+    return {"founding_discount": bool(f and f["discount"]), "founder": f, "available_books": available, "active_windows": windows, "subscription": sub, "is_member": member,
+            "book_price_cents": await book_price_cents(db, user_id),
+            "library_grace_days": MEMBER_LIBRARY_GRACE_DAYS}
 
 
 # ------------------------------------------------------------------ Stripe -> credits

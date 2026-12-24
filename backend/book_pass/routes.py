@@ -3,11 +3,11 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
-from . import entitlements as ent
-from .config import (PASS_WINDOW_DAYS, PLANS, BOOK_PASS_PRICE_CENTS, book_pass_on, public_pricing)
+from . import badges, entitlements as ent
+from .config import (FOUNDING_MEMBERS, FOUNDING_PERCENT_OFF, FOUNDING_STONE_MONTHS, MEMBER_LIBRARY_GRACE_DAYS, PASS_WINDOW_DAYS, PLANS, BOOK_PASS_PRICE_CENTS, book_pass_on, public_pricing)
 from .purchases import start_checkout
 
 
@@ -31,8 +31,33 @@ def build_router(*, db, get_current_user, stripe, find_project) -> APIRouter:
             raise HTTPException(404, "Not available")
 
     @router.get("/pricing")
-    async def pricing():
-        return public_pricing()
+    async def pricing(request: Request):
+        """The prices, as THIS visitor would pay them: a signed-in founding member sees their 20% off."""
+        out = public_pricing()
+        if not book_pass_on():
+            return out
+        m = out["membership"]
+        off = badges.founding_price
+        try:
+            user = await get_current_user(request)
+            open_to_me = not await badges.badge_for(db, user["id"])
+            if not open_to_me:
+                await ent.refresh_member_status(db, stripe, user["id"])
+            mine = await badges.has_discount(db, user["id"])        # someone who left can't join as founding again
+        except HTTPException:
+            mine, open_to_me = False, True
+        out["founding"] = {"percent": FOUNDING_PERCENT_OFF, "total": FOUNDING_MEMBERS, "mine": mine, "stone_months": FOUNDING_STONE_MONTHS,
+                           "left": await badges.founding_left(db) if open_to_me else 0,
+                           "price_cents": off(m["price_cents"]), "book_price_cents": off(m["book_price_cents"])}
+        if mine:
+            if not await ent.is_member(db, user["id"]):         # theirs for life: books bought without a membership too
+                out["book"]["price_cents"] = off(out["book"]["price_cents"])
+            m.update(price_cents=off(m["price_cents"]), book_price_cents=off(m["book_price_cents"]),
+                     saves_per_book_cents=out["book"]["price_cents"] - off(m["book_price_cents"]))
+            out["book"]["member_price_cents"] = m["book_price_cents"]
+            for k in ("audit", "advanced_audit"):
+                out[k]["price_cents"] = out[k]["credit_cents"] = off(out[k]["price_cents"])
+        return out
 
     @router.post("/payments/book-pass")
     async def buy_book(payload: PassIn, user: dict = Depends(get_current_user)):
@@ -50,6 +75,24 @@ def build_router(*, db, get_current_user, stripe, find_project) -> APIRouter:
             raise HTTPException(400, f"The {plan['name']} plan is coming soon.")
         return await start_checkout(db=db, stripe=stripe, user=user, product="subscription", plan=payload.plan,
                                     origin_url=payload.origin_url, audit_id=payload.audit_id)
+
+    async def _set_cancel(user: dict, cancel: bool) -> dict:
+        try:
+            ends = await ent.set_membership_cancel(db, stripe, user["id"], cancel)
+        except ent.NoMembership:
+            raise HTTPException(404, "You don't have a membership to change.")
+        except Exception:  # noqa: BLE001 - Stripe down: say so, never pretend it worked
+            raise HTTPException(502, "We couldn't reach the payment company, so nothing changed. Please try again.")
+        return {"cancel_at": ends, "library_grace_days": MEMBER_LIBRARY_GRACE_DAYS}
+
+    @router.post("/membership/cancel")
+    async def cancel_membership(user: dict = Depends(get_current_user)):
+        """No more charges. Everything stays on until the end of the month already paid for."""
+        return await _set_cancel(user, True)
+
+    @router.post("/membership/keep")
+    async def keep_membership(user: dict = Depends(get_current_user)):
+        return await _set_cancel(user, False)
 
     @router.get("/me/books")
     async def my_books(user: dict = Depends(get_current_user)):

@@ -9,7 +9,7 @@ FOLDERS = [
     {"key": "manuscript", "label": "Manuscript drafts"},
     {"key": "covers", "label": "Covers and cover revisions"},
     {"key": "interior", "label": "Interior files"},
-    {"key": "research", "label": "Research and reference"},
+    {"key": "research", "label": "Ideas, pictures and research"},
     {"key": "publishing", "label": "Publishing info"},
     {"key": "final", "label": "Final approved versions"},
 ]
@@ -49,6 +49,18 @@ CHECKLIST = [
     {"key": "submitted", "step": "submit", "label": "Submit your book for publishing"},
 ]
 CHECKLIST_KEYS = {c["key"] for c in CHECKLIST}
+
+# Members Library articles that help with each step, shown right on the book's page (owner, 2026-12-24).
+STEP_HELP = {
+    "manuscript": ["finish-your-first-draft"],
+    "editing": ["first-100-readers", "author-newsletter-what-to-send"],
+    "cover": ["first-100-readers", "one-chapter-a-month-of-posts"],
+    "interior": ["pick-the-right-printer"],
+    "details": ["price-your-book", "book-description-that-sells"],
+    "inspection": ["launch-week-day-by-day", "get-booked-on-podcasts"],
+    "submit": ["launch-week-day-by-day", "libraries-and-local-bookstores"],
+    "published": ["plan-a-local-book-event", "libraries-and-local-bookstores", "one-chapter-a-month-of-posts"],
+}
 
 READINESS_STEPS = [
     {"key": "manuscript", "label": "Manuscript finished"},

@@ -3754,6 +3754,7 @@ async def payment_status(session_id: str):
         "status": record["status"],
         "payment_status": record["payment_status"],
         "tier": record.get("tier"),
+        "plan": record.get("plan"),
     }
 
 
@@ -3811,7 +3812,9 @@ async def stripe_webhook(request: Request):
     elif t == "checkout.session.expired":
         await book_pass.purchases.on_session_expired(db, obj)
     elif t == "customer.subscription.updated":
-        await book_pass.purchases.on_subscription_updated(db, obj_get("id"), obj_get("status"))
+        await book_pass.purchases.on_subscription_updated(
+            db, obj_get("id"), obj_get("status"),
+            obj.get("cancel_at") if isinstance(obj, dict) else getattr(obj, "cancel_at", None))
     elif t == "customer.subscription.deleted":
         await book_pass.purchases.on_subscription_deleted(db, obj_get("id"))
         # Downgrade the user to free when their subscription cancels
@@ -6106,7 +6109,8 @@ async def _audit_paid_cents(audit_id: str) -> int:
 
 
 async def _start_audit_checkout(a: dict, level: str, *, origin: str, success_url: str, cancel_url: str,
-                                email: Optional[str] = None, extra_tx: Optional[dict] = None) -> dict:
+                                email: Optional[str] = None, extra_tx: Optional[dict] = None,
+                                user_id: Optional[str] = None) -> dict:
     """The one checkout for both audits (the no-account /audit and the Editor's "See My Results"): the standard
     audit, the Advanced (every-page) Audit, or upgrading a paid standard audit to Advanced for the difference.
     Prices come from book_pass config (99-Day Special until it ends, then regular). Every payment is an
@@ -6126,6 +6130,10 @@ async def _start_audit_checkout(a: dict, level: str, *, origin: str, success_url
 
     upgrading = bool(a.get("paid"))
     price = book_pass.audit_level_price_cents(level, AUDIT_PRICE_CENTS)
+    if user_id and book_pass.book_pass_on():            # founding members pay 20% less here too
+        await book_pass.entitlements.refresh_member_status(db, stripe, user_id)
+        if await book_pass.badges.has_discount(db, user_id):
+            price = book_pass.badges.founding_price(price)
     amount = max(price - (await _audit_paid_cents(a["audit_id"]) if upgrading else 0), 50)
     advanced = level == "advanced"
     name = f"SparkPrep Advanced Audit — every page{' (upgrade)' if upgrading else ''}" if advanced else "SparkPrep Audit"
@@ -6162,13 +6170,17 @@ async def _mark_audit_paid(audit_id: str, level: Optional[str]):
 
 
 @api_router.post("/audit/{audit_id}/checkout")
-async def audit_checkout(audit_id: str, payload: AuditCheckoutIn):
+async def audit_checkout(audit_id: str, payload: AuditCheckoutIn, request: Request):
     a = await db.audits.find_one({"audit_id": audit_id})
     if not a:
         raise HTTPException(404, "Audit not found")
     origin = book_pass.purchases.safe_origin(payload.origin_url)
+    try:                                                # no account is needed; a signed-in founding member pays less
+        user_id = (await get_current_user(request))["id"]
+    except HTTPException:
+        user_id = None
     return await _start_audit_checkout(
-        a, payload.level, origin=origin,
+        a, payload.level, origin=origin, user_id=user_id,
         success_url=f"{origin}/audit/{audit_id}/report?session_id={{CHECKOUT_SESSION_ID}}",
         cancel_url=f"{origin}/audit/{audit_id}/{'report' if a.get('paid') else 'preview'}",
     )
@@ -6328,7 +6340,7 @@ async def results_unlock_checkout(project_id: str, payload: ResultsUnlockIn, use
 
     origin = book_pass.purchases.safe_origin(payload.origin_url)
     result = await _start_audit_checkout(
-        a, payload.level, origin=origin, email=user.get("email"),
+        a, payload.level, origin=origin, email=user.get("email"), user_id=user["id"],
         success_url=f"{origin}/editor/{project_id}?results_session={{CHECKOUT_SESSION_ID}}",
         cancel_url=f"{origin}/editor/{project_id}",
         extra_tx={"project_id": project_id, "user_id": user["id"]},
@@ -7125,6 +7137,25 @@ async def start_file_retention():
     task.add_done_callback(_BG_TASKS.discard)
 
 
+# ---- A cancelled member's Author Studio library: erased 30 days after the membership ends (owner, 2026-12-24) ----
+async def _member_library_loop():
+    while True:
+        try:
+            await author_studio.erase_ended_libraries(db=db, stripe=stripe, data_dir=DATA_DIR, is_admin=is_admin_user)
+        except Exception as e:                      # a failed run must never take the site down
+            await log_failure(db, "member_library", e)
+        await asyncio.sleep(60 * 60)
+
+
+@app.on_event("startup")
+async def start_member_library_rule():
+    if client is None:
+        return
+    task = asyncio.create_task(_member_library_loop())
+    _BG_TASKS.add(task)
+    task.add_done_callback(_BG_TASKS.discard)
+
+
 # Live numbers for the owner's progress board (owner, 2026-11-29): one counts-only log line every 2 minutes.
 @app.on_event("startup")
 async def start_board_feed():
@@ -7152,27 +7183,8 @@ except Exception as _brain_err:
     _brain_loaded = False
     logger.warning("brain_api router not loaded: %s", _brain_err)
 
-# Public library routes — no auth required, indexed by Google
-from author_studio import library as _lib
-
-@api_router.get("/library")
-async def public_library_list():
-    articles = _lib.published()
-    return {"articles": [_lib.card(a) for a in articles], "categories": _lib.CATEGORIES}
-
-@api_router.get("/library/{slug}")
-async def public_library_article(slug: str):
-    all_articles = _lib.published()
-    slug_map = {a["slug"]: a for a in all_articles}
-    for a in all_articles:
-        if a["slug"] == slug:
-            related = []
-            for rel_slug in a.get("related", []):
-                if rel_slug in slug_map:
-                    rel = slug_map[rel_slug]
-                    related.append({"slug": rel["slug"], "title": rel["title"], "minutes": rel.get("minutes"), "category_label": _lib.CATEGORIES.get(rel.get("category"), "Library")})
-            return {**_lib.card(a), "body": a["body"], "video_url": a.get("video_url"), "related": related}
-    raise HTTPException(status_code=404, detail="Article not found")
+# Members Library articles are members only: /api/studio/library (author_studio/routes.py). The public copies that
+# used to be here were removed 2026-12-24 (owner: members get exclusive info).
 
 app.include_router(api_router)
 
