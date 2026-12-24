@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from . import entitlements as ent
-from .config import (PASS_WINDOW_DAYS, PLANS, BOOK_PASS_PRICE_CENTS, book_pass_on, public_pricing)
+from .config import (MEMBER_LIBRARY_GRACE_DAYS, PASS_WINDOW_DAYS, PLANS, BOOK_PASS_PRICE_CENTS, book_pass_on, public_pricing)
 from .purchases import start_checkout
 
 
@@ -50,6 +50,24 @@ def build_router(*, db, get_current_user, stripe, find_project) -> APIRouter:
             raise HTTPException(400, f"The {plan['name']} plan is coming soon.")
         return await start_checkout(db=db, stripe=stripe, user=user, product="subscription", plan=payload.plan,
                                     origin_url=payload.origin_url, audit_id=payload.audit_id)
+
+    async def _set_cancel(user: dict, cancel: bool) -> dict:
+        try:
+            ends = await ent.set_membership_cancel(db, stripe, user["id"], cancel)
+        except ent.NoMembership:
+            raise HTTPException(404, "You don't have a membership to change.")
+        except Exception:  # noqa: BLE001 - Stripe down: say so, never pretend it worked
+            raise HTTPException(502, "We couldn't reach the payment company, so nothing changed. Please try again.")
+        return {"cancel_at": ends, "library_grace_days": MEMBER_LIBRARY_GRACE_DAYS}
+
+    @router.post("/membership/cancel")
+    async def cancel_membership(user: dict = Depends(get_current_user)):
+        """No more charges. Everything stays on until the end of the month already paid for."""
+        return await _set_cancel(user, True)
+
+    @router.post("/membership/keep")
+    async def keep_membership(user: dict = Depends(get_current_user)):
+        return await _set_cancel(user, False)
 
     @router.get("/me/books")
     async def my_books(user: dict = Depends(get_current_user)):

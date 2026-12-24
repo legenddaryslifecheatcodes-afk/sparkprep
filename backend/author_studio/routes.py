@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field
 
 import site_insights
 from book_pass import entitlements as ent
+from book_pass.config import MEMBER_LIBRARY_GRACE_DAYS
 
 from . import config as C
 from . import library as L
@@ -185,6 +186,13 @@ def next_step(steps: List[dict]) -> Optional[dict]:
     return None
 
 
+def step_help(steps: List[dict]) -> List[dict]:
+    """The Members Library articles that fit where this book is right now."""
+    nxt = next_step(steps)
+    cards = {a["slug"]: L.card(a) for a in L.published()}
+    return [cards[s] for s in C.STEP_HELP[nxt["key"] if nxt else "published"] if s in cards]
+
+
 def word_stats(b: dict, today: Optional[date] = None) -> dict:
     today = today or datetime.now(timezone.utc).date()
     log = {e["day"]: e["words"] for e in (b.get("word_log") or [])}
@@ -199,6 +207,41 @@ def word_stats(b: dict, today: Optional[date] = None) -> dict:
     last14 = [{"day": (today - timedelta(days=i)).isoformat(), "words": log.get((today - timedelta(days=i)).isoformat(), 0)}
               for i in range(13, -1, -1)]
     return {"today": log.get(today.isoformat(), 0), "this_week": this_week, "streak_days": streak, "last_14_days": last14}
+
+
+async def _erase_books(db, storage, user_id: str) -> int:
+    n = 0
+    async for f in db.studio_files.find({"user_id": user_id}):
+        if not f.get("shares_key_of"):
+            storage.delete(f["storage_key"])
+            n += 1
+    await db.studio_files.delete_many({"user_id": user_id})
+    await db.studio_books.delete_many({"user_id": user_id})
+    return n
+
+
+async def erase_ended_libraries(*, db, stripe, data_dir: Path, is_admin, now: Optional[datetime] = None) -> List[str]:
+    """Owner's rule (2026-12-24): a member's books and files are kept as long as they are a member. After the
+    membership ends they can open and download them for 30 more days, then they are erased for good. Stripe is
+    asked again right before erasing, and any doubt keeps the files. Returns the users whose library was erased."""
+    now = now or datetime.now(timezone.utc)
+    users = {b["user_id"] async for b in db.studio_books.find({})}
+    erased = []
+    for uid in users:
+        await ent.refresh_member_status(db, stripe, uid)      # start the 30 days promptly when a membership ends
+        due = await ent.library_erase_at(db, uid)
+        if not due or now < due:
+            continue
+        try:
+            owner = await db.users.find_one({"_id": ObjectId(uid)})
+        except Exception:  # noqa: BLE001
+            continue
+        if not owner or is_admin({**owner, "id": uid}) or not await ent.membership_surely_over(db, stripe, uid):
+            continue
+        await _erase_books(db, make_storage(data_dir), uid)
+        await db.users.update_one({"_id": owner["_id"]}, {"$set": {"studio_erased_at": now.isoformat()}})
+        erased.append(uid)
+    return erased
 
 
 # ------------------------------------------------------------------ router
@@ -282,7 +325,7 @@ def build_router(*, db, get_current_user, stripe, data_dir: Path, is_admin) -> A
                 ledger=sorted(ledger, key=lambda e: e.get("day") or "", reverse=True),
                 totals={k: sum(e["amount_cents"] for e in ledger if e["kind"] == k) for k in ("expense", "marketing", "sale")},
                 copies_sold=sum(e.get("copies") or 0 for e in ledger if e["kind"] == "sale"),
-                files=await _files(b),
+                files=await _files(b), step_help=step_help(steps),
             )
         return out
 
@@ -295,7 +338,9 @@ def build_router(*, db, get_current_user, stripe, data_dir: Path, is_admin) -> A
     async def status(user: dict = Depends(get_current_user)):
         member = await _member(user)
         used = await _used_bytes(user["id"])
-        return {"member": member, "has_books": await db.studio_books.count_documents({"user_id": user["id"]}) > 0,
+        erase_at = None if member else await ent.library_erase_at(db, user["id"])
+        return {"member": member, "erase_at": ent.iso(erase_at) if erase_at else None,
+                "grace_days": MEMBER_LIBRARY_GRACE_DAYS, "has_books": await db.studio_books.count_documents({"user_id": user["id"]}) > 0,
                 "storage": {"used_bytes": used, "quota_bytes": C.QUOTA_MB * 1024 * 1024, "where": storage.kind,
                             "max_file_mb": C.MAX_FILE_MB},
                 "folders": C.FOLDERS, "checklist": C.CHECKLIST, "readiness_steps": C.READINESS_STEPS}

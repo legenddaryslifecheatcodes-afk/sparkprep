@@ -196,3 +196,122 @@ def test_progress_maths():
     today = date(2026, 11, 25)
     stats = R.word_stats({"word_log": [{"day": "2026-11-24", "words": 500}, {"day": "2026-11-23", "words": 200}]}, today)
     assert stats["streak_days"] == 2 and stats["today"] == 0 and stats["this_week"] == 700
+
+
+# ---------------------------------------------------------------- cancelling and the 30 library days after it
+@pytest.fixture
+def ending(client, monkeypatch):
+    """A member with one book, one file and Stripe answering `state`."""
+    server.db.book_subscriptions._docs.clear()
+    server.db.studio_books._docs.clear()
+    server.db.studio_files._docs.clear()
+    asyncio.run(ent.register_subscription(server.db, user_id=uid(), subscription_id="sub_e", plan="member"))
+    state = {"status": "active", "cancel_at": None, "down": False}
+
+    def retrieve(sid):
+        if state["down"]:
+            raise RuntimeError("stripe down")
+        return Obj(id=sid, status=state["status"] if sid == "sub_e" else "active", cancel_at=state["cancel_at"])
+
+    def modify(sid, cancel_at_period_end):
+        if state["down"]:
+            raise RuntimeError("stripe down")
+        state["cancel_at"] = 1800000000 if cancel_at_period_end else None
+        return retrieve(sid)
+    monkeypatch.setenv("SPARKPREP_PRICING_MODEL", "book_pass")
+    monkeypatch.setattr(server.stripe, "api_key", "sk_test_dummy")
+    monkeypatch.setattr(server.stripe.Subscription, "retrieve", retrieve)
+    monkeypatch.setattr(server.stripe.Subscription, "modify", modify)
+    b = client.post("/api/studio/books", json={"title": "Keep me"}).json()
+    f = client.post(f"/api/studio/books/{b['id']}/files", data={"folder": "research"},
+                    files={"file": ("idea.png", io.BytesIO(b"picture"), "image/png")}).json()
+    yield state, b["id"], f["id"]
+    server.db.book_subscriptions._docs.clear()
+
+
+def erase(days):
+    return asyncio.run(server.author_studio.erase_ended_libraries(
+        db=server.db, stripe=server.stripe, data_dir=server.DATA_DIR, is_admin=server.is_admin_user,
+        now=datetime.now(timezone.utc) + timedelta(days=days)))
+
+
+def end_it(state):
+    state["status"] = "canceled"
+    asyncio.run(server.book_pass.purchases.on_subscription_deleted(server.db, "sub_e"))
+
+
+def test_member_can_cancel_and_change_their_mind(client, ending):
+    r = client.post("/api/membership/cancel")
+    assert r.status_code == 200 and r.json()["cancel_at"].startswith("2027-01-15")
+    s = client.get("/api/me/books").json()
+    assert s["is_member"] is True and s["subscription"]["cancel_at"]        # the paid month is still theirs
+    assert client.post("/api/membership/keep").json()["cancel_at"] is None
+    assert client.get("/api/me/books").json()["subscription"]["cancel_at"] is None
+
+
+def test_cancel_never_pretends_when_stripe_is_down(client, ending):
+    ending[0]["down"] = True
+    assert client.post("/api/membership/cancel").status_code == 502
+    assert not client.get("/api/me/books").json()["subscription"]["cancel_at"]
+
+
+def test_cancel_without_a_membership(client):
+    server.db.book_subscriptions._docs.clear()
+    assert client.post("/api/membership/cancel").status_code == 404
+
+
+def test_after_the_membership_ends_only_the_library_stays_open(client, ending):
+    state, book, file = ending
+    end_it(state)
+    s = client.get("/api/studio/status").json()
+    left = ent.parse(s["erase_at"]) - datetime.now(timezone.utc)
+    assert s["member"] is False and s["grace_days"] == 30 and timedelta(days=29, hours=23) < left <= timedelta(days=30)
+    assert client.get(f"/api/studio/files/{file}/download").content == b"picture"
+    assert client.get(f"/api/studio/books/{book}").status_code == 200
+    assert client.get("/api/studio/library").status_code == 403
+    assert client.post("/api/studio/books", json={"title": "x"}).status_code == 403
+    assert client.post(f"/api/studio/books/{book}/notes", json={"title": "x", "body": "y"}).status_code == 403
+
+
+def test_library_is_erased_at_30_days_and_not_before(client, ending):
+    state, book, file = ending
+    key = asyncio.run(server.db.studio_files.find_one({"book_id": book}))["storage_key"]
+    path = Path(server.DATA_DIR) / "studio" / key
+    end_it(state)
+    assert erase(29.9) == [] and path.exists()
+    assert erase(30.1) == [uid()]
+    assert not path.exists() and client.get("/api/studio/books").json()["books"] == []
+
+
+def test_members_are_never_erased(client, ending):
+    assert erase(5000) == []
+    ending[0]["status"] = "past_due"                      # a failed card is not a cancellation
+    asyncio.run(server.book_pass.purchases.on_subscription_updated(server.db, "sub_e", "past_due"))
+    assert erase(5000) == []
+    assert len(client.get("/api/studio/books").json()["books"]) == 1
+
+
+def test_any_doubt_keeps_the_files(client, ending):
+    state, book, file = ending
+    end_it(state)
+    state["down"] = True
+    assert erase(100) == []                               # Stripe can't be asked: nothing is erased
+    state["down"], state["status"] = False, "active"      # our record was wrong: they are still paying
+    assert erase(100) == []
+    assert client.get("/api/studio/status").json()["member"] is True
+
+
+def test_rejoining_within_30_days_keeps_everything(client, ending):
+    end_it(ending[0])
+    asyncio.run(ent.register_subscription(server.db, user_id=uid(), subscription_id="sub_new", plan="member"))
+    assert erase(100) == []
+    assert client.get("/api/studio/status").json()["erase_at"] is None
+    assert client.get("/api/me/books").json()["subscription"]["status"] == "active"
+
+
+def test_library_articles_are_members_only_and_match_the_step(client, ending):
+    assert client.get("/api/library").status_code == 404
+    slugs = {a["slug"] for a in L.load_all()}
+    assert all(s in slugs for v in server.author_studio.config.STEP_HELP.values() for s in v)
+    helps = client.get(f"/api/studio/books/{ending[1]}").json()["step_help"]
+    assert [h["slug"] for h in helps] == ["finish-your-first-draft"]

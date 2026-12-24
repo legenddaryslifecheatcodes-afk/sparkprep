@@ -207,13 +207,15 @@ async def on_session_expired(db, session) -> None:
 
 async def on_subscription_deleted(db, sub_id: str) -> None:
     """Cancelled: no new books. Books already granted stay usable until their period ends."""
-    await db.book_subscriptions.update_one({"subscription_id": sub_id}, {"$set": {"status": "canceled"}})
+    await db.book_subscriptions.update_one({"subscription_id": sub_id}, {"$set": {
+        "status": "canceled", "ended_at": iso(now_utc())}})
 
 
-async def on_subscription_updated(db, sub_id: str, status: Optional[str]) -> None:
+async def on_subscription_updated(db, sub_id: str, status: Optional[str], cancel_at=None) -> None:
     """A renewal failed (past_due/unpaid) or recovered. Only an active membership gets the member book price;
     the next paid invoice marks it active again."""
     if not sub_id or not status:
         return
     await db.book_subscriptions.update_one({"subscription_id": sub_id}, {"$set": {
-        "status": "active" if status in ("active", "trialing") else status}})
+        "status": "active" if status in ("active", "trialing") else status,
+        "cancel_at": iso(datetime.fromtimestamp(int(cancel_at), tz=timezone.utc)) if cancel_at else None}})

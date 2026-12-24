@@ -3811,7 +3811,9 @@ async def stripe_webhook(request: Request):
     elif t == "checkout.session.expired":
         await book_pass.purchases.on_session_expired(db, obj)
     elif t == "customer.subscription.updated":
-        await book_pass.purchases.on_subscription_updated(db, obj_get("id"), obj_get("status"))
+        await book_pass.purchases.on_subscription_updated(
+            db, obj_get("id"), obj_get("status"),
+            obj.get("cancel_at") if isinstance(obj, dict) else getattr(obj, "cancel_at", None))
     elif t == "customer.subscription.deleted":
         await book_pass.purchases.on_subscription_deleted(db, obj_get("id"))
         # Downgrade the user to free when their subscription cancels
@@ -7125,6 +7127,25 @@ async def start_file_retention():
     task.add_done_callback(_BG_TASKS.discard)
 
 
+# ---- A cancelled member's Author Studio library: erased 30 days after the membership ends (owner, 2026-12-24) ----
+async def _member_library_loop():
+    while True:
+        try:
+            await author_studio.erase_ended_libraries(db=db, stripe=stripe, data_dir=DATA_DIR, is_admin=is_admin_user)
+        except Exception as e:                      # a failed run must never take the site down
+            await log_failure(db, "member_library", e)
+        await asyncio.sleep(60 * 60)
+
+
+@app.on_event("startup")
+async def start_member_library_rule():
+    if client is None:
+        return
+    task = asyncio.create_task(_member_library_loop())
+    _BG_TASKS.add(task)
+    task.add_done_callback(_BG_TASKS.discard)
+
+
 # Live numbers for the owner's progress board (owner, 2026-11-29): one counts-only log line every 2 minutes.
 @app.on_event("startup")
 async def start_board_feed():
@@ -7152,27 +7173,8 @@ except Exception as _brain_err:
     _brain_loaded = False
     logger.warning("brain_api router not loaded: %s", _brain_err)
 
-# Public library routes — no auth required, indexed by Google
-from author_studio import library as _lib
-
-@api_router.get("/library")
-async def public_library_list():
-    articles = _lib.published()
-    return {"articles": [_lib.card(a) for a in articles], "categories": _lib.CATEGORIES}
-
-@api_router.get("/library/{slug}")
-async def public_library_article(slug: str):
-    all_articles = _lib.published()
-    slug_map = {a["slug"]: a for a in all_articles}
-    for a in all_articles:
-        if a["slug"] == slug:
-            related = []
-            for rel_slug in a.get("related", []):
-                if rel_slug in slug_map:
-                    rel = slug_map[rel_slug]
-                    related.append({"slug": rel["slug"], "title": rel["title"], "minutes": rel.get("minutes"), "category_label": _lib.CATEGORIES.get(rel.get("category"), "Library")})
-            return {**_lib.card(a), "body": a["body"], "video_url": a.get("video_url"), "related": related}
-    raise HTTPException(status_code=404, detail="Article not found")
+# Members Library articles are members only: /api/studio/library (author_studio/routes.py). The public copies that
+# used to be here were removed 2026-12-24 (owner: members get exclusive info).
 
 app.include_router(api_router)
 
