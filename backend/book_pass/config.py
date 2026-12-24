@@ -13,7 +13,7 @@ import os
 from datetime import datetime, timezone
 from typing import Optional
 
-PASS_WINDOW_DAYS = 7                    # unlimited exports for this long once a book is started
+PASS_WINDOW_DAYS = 14                   # unlimited exports for this long once a book is started (was 7 until 2026-12-24)
 BOOK_PASS_PRICE_CENTS = 7499            # one book, no membership
 MEMBER_BOOK_PRICE_CENTS = 4999          # one book for a SparkPrep member (same price for cover, interior, or both)
 MEMBERSHIP_PLAN = "member"              # the $9.99/month membership: no books included, it lowers every book's price

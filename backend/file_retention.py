@@ -6,8 +6,8 @@ print-ready exports (DATA_DIR/uploads, DATA_DIR/exports), and the files of a fre
 its FIRST upload, so its repaired files and exports go with it on the same day.
 
 Two guards, both only ever keep a file longer, never shorter:
-- A paid book's export window (book_pass, 7 days from when the book was started) is never cut short: its files
-  stay until that window ends, so nobody loses downloads they paid for.
+- A paid book's export window (book_pass, 14 days from when the book was started, or from the owner's last reset)
+  is never cut short: its files stay until that window ends, so nobody loses downloads they paid for.
 - Files that were already on the server before this rule went live get their 7 days counted from RULE_START,
   because those authors were never shown the notice.
 
@@ -24,10 +24,10 @@ KEEP_DAYS = int(os.environ.get("FILE_KEEP_DAYS", "7"))
 RULE_START = datetime.fromisoformat(os.environ.get("FILE_ERASE_RULE_START", "2026-11-28T00:00:00+00:00"))
 KEEP_NAMES_ENDING = ("_cover_design.json",)
 
-NOTICE = ("SparkPrep keeps your book files for 7 days after you upload them. After that they are erased for good "
-          "and can't be brought back, so save your files now. SparkPrep isn't responsible for files that weren't "
-          "saved in time. In special cases, if you tell us before the 7 days are up, we may keep a file longer, "
-          "at SparkPrep's choice.")
+NOTICE = ("SparkPrep keeps your book files for 7 days after you upload them. A paid book's files are kept until its "
+          "14 days are up. After that they are erased for good and can't be brought back, so save your files now. "
+          "SparkPrep isn't responsible for files that weren't saved in time. In special cases, if you tell us before "
+          "your time is up, we may keep a file longer, at SparkPrep's choice.")
 
 
 def file_time(path: Path) -> Optional[datetime]:

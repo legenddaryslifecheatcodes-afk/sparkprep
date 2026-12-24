@@ -117,7 +117,7 @@ def test_leftover_files_with_no_book_are_erased_after_7_days_too():
 
 def test_the_notice_says_7_days_and_no_responsibility():
     n = file_retention.NOTICE
-    assert "7 days" in n and "erased for good" in n and "isn't responsible" in n
+    assert "7 days" in n and "until its 14 days are up" in n and "erased for good" in n and "isn't responsible" in n
 
 
 def _pdf_text(path) -> str:

@@ -140,7 +140,7 @@ def make_project(client, ptype="interior"):
 def test_pricing_is_served_from_one_place_and_bigger_plans_are_coming_soon(client):
     p = client.get("/api/pricing").json()
     assert p["model"] == "book_pass"
-    assert p["audit"]["price_cents"] == 199 and p["book"]["price_cents"] == 7499 and p["book"]["window_days"] == 7
+    assert p["audit"]["price_cents"] == 199 and p["book"]["price_cents"] == 7499 and p["book"]["window_days"] == 14
     plans = {x["id"]: x for x in p["plans"]}
     assert plans["member"]["price_cents"] == 999 and plans["member"]["available"] is True
     assert plans["member"]["books_per_period"] == 0 and "book_1" not in plans           # retired: hidden
@@ -195,8 +195,8 @@ def test_success_page_return_grants_the_book_even_if_the_webhook_is_late(client,
     assert client.get("/api/me/books").json()["available_books"] == 1
 
 
-# ---------------------------------------------------------------- 7-day window and export gating
-def test_export_needs_a_started_book_then_is_unlimited_for_seven_days_then_stops(client):
+# ---------------------------------------------------------------- 14-day window and export gating
+def test_export_needs_a_started_book_then_is_unlimited_for_fourteen_days_then_stops(client):
     pid = make_project(client)
     r = client.post(f"/api/projects/{pid}/export")
     assert r.status_code == 402 and r.json()["detail"]["code"] == "book_required" and r.json()["detail"]["has_credit"] is False
@@ -206,8 +206,8 @@ def test_export_needs_a_started_book_then_is_unlimited_for_seven_days_then_stops
     assert r.status_code == 402 and r.json()["detail"]["has_credit"] is True      # has a book but hasn't started this one
 
     a = client.post(f"/api/projects/{pid}/activate-book")
-    assert a.status_code == 200 and a.json()["started"] is True and a.json()["window_days"] == 7
-    assert 6 * 86400 < a.json()["seconds_left"] <= 7 * 86400
+    assert a.status_code == 200 and a.json()["started"] is True and a.json()["window_days"] == 14
+    assert 13 * 86400 < a.json()["seconds_left"] <= 14 * 86400
     assert client.post(f"/api/projects/{pid}/activate-book").json()["started"] is False        # idempotent, no second book used
     assert client.get("/api/me/books").json()["available_books"] == 0
 
@@ -528,6 +528,81 @@ def test_support_can_confirm_it_really_is_the_same_book(client, monkeypatch):
     assert admin.post("/api/admin/book-flags/rebaseline", json={"project_id": pid}).status_code == 200
     assert client.post(f"/api/projects/{pid}/export").status_code == 200                 # new baseline
     assert all(f["reviewed"] for f in server.db.book_flags._docs if f["project_id"] == pid)
+
+
+# ---------------------------------------------------------------- the owner's reset
+def _set_end(pid, delta):
+    asyncio.run(server.db.book_credits.update_one({"project_id": pid}, {"$set": {
+        "window_ends_at": (datetime.now(timezone.utc) + delta).isoformat()}}))
+
+
+def test_only_the_owner_can_see_or_reset_paid_books(client, monkeypatch):
+    monkeypatch.setattr(server, "ADMIN_EMAIL", "root-admin@example.com")
+    pid = _started_interior_book(client, _manuscript(81))
+    _set_end(pid, timedelta(days=2))
+    before = client.get(f"/api/projects/{pid}/book").json()["ends_at"]
+    assert client.get("/api/admin/books").status_code == 403
+    assert client.post("/api/admin/books/reset", json={"project_id": pid}).status_code == 403
+    nobody = TestClient(server.app)
+    assert nobody.get("/api/admin/books").status_code == 401
+    assert nobody.post("/api/admin/books/reset", json={"project_id": pid}).status_code == 401
+    assert client.get(f"/api/projects/{pid}/book").json()["ends_at"] == before
+
+
+def test_owner_reset_gives_a_fresh_14_days_before_or_after_the_time_ran_out(client, monkeypatch):
+    monkeypatch.setattr(server, "ADMIN_EMAIL", "root-admin@example.com")
+    book = _manuscript(82)
+    pid = _started_interior_book(client, book)
+    assert client.post(f"/api/projects/{pid}/export").status_code == 200
+    admin = _admin_client()
+
+    _set_end(pid, timedelta(days=4))                                       # back after 10 days, 4 left
+    r = admin.post("/api/admin/books/reset", json={"project_id": pid})
+    assert r.status_code == 200 and r.json()["changed"] is True and r.json()["resets"] == 1
+    assert 13.9 * 86400 < client.get(f"/api/projects/{pid}/book").json()["seconds_left"] <= 14 * 86400
+    again = admin.post("/api/admin/books/reset", json={"project_id": pid}).json()       # a double click
+    assert again["changed"] is False and again["resets"] == 1
+
+    _set_end(pid, timedelta(days=-6))                                      # back after the time ran out
+    assert client.post(f"/api/projects/{pid}/export").status_code == 402
+    listed = next(b for b in admin.get("/api/admin/books").json()["books"] if b["project_id"] == pid)
+    assert listed["active"] is False and listed["email"] == EMAIL and listed["title"] == "My Book"
+    assert admin.post("/api/admin/books/reset", json={"project_id": pid}).json()["resets"] == 2
+    assert client.post(f"/api/projects/{pid}/export").status_code == 200   # working again, nothing to pay
+    assert client.get("/api/me/books").json()["available_books"] == 0       # and no extra book was given away
+
+    _upload_interior(client, pid, _manuscript(83))                         # still locked to the same book
+    assert client.post(f"/api/projects/{pid}/export").json()["detail"]["code"] == "different_book"
+
+
+def test_reset_leaves_other_books_alone_and_refuses_unpaid_or_unknown_ones(client, monkeypatch):
+    monkeypatch.setattr(server, "ADMIN_EMAIL", "root-admin@example.com")
+    one, two = _started_interior_book(client, _manuscript(84)), _started_interior_book(client, _manuscript(85))
+    _set_end(one, timedelta(days=1)); _set_end(two, timedelta(days=1))
+    admin = _admin_client()
+    assert admin.post("/api/admin/books/reset", json={"project_id": one}).status_code == 200
+    assert client.get(f"/api/projects/{two}/book").json()["seconds_left"] <= 86400
+    unpaid = make_project(client)
+    for bad in (unpaid, "0" * 24, "not-a-book"):
+        assert admin.post("/api/admin/books/reset", json={"project_id": bad}).status_code == 404
+    assert unpaid not in [b["project_id"] for b in admin.get("/api/admin/books").json()["books"]]
+
+
+def test_a_reset_book_whose_files_were_erased_works_again_after_a_new_upload(client, monkeypatch):
+    monkeypatch.setattr(server, "ADMIN_EMAIL", "root-admin@example.com")
+    book = _manuscript(86)
+    pid = _started_interior_book(client, book)
+    _set_end(pid, timedelta(days=-1))
+    asyncio.run(server.run_file_retention(datetime.now(timezone.utc) + timedelta(days=8)))
+    assert client.get(f"/api/projects/{pid}").json()["files_erased_at"]
+    admin = _admin_client()
+    assert next(b for b in admin.get("/api/admin/books").json()["books"] if b["project_id"] == pid)["files_erased"] is True
+    assert admin.post("/api/admin/books/reset", json={"project_id": pid}).status_code == 200
+    _upload_interior(client, pid, book)
+    assert client.get(f"/api/projects/{pid}").json()["files_erased_at"] is None
+    assert client.post(f"/api/projects/{pid}/export").status_code == 200
+    asyncio.run(server.run_file_retention(datetime.now(timezone.utc) + timedelta(days=13)))   # kept the full 14 days
+    assert not client.get(f"/api/projects/{pid}").json()["files_erased_at"]
 
 
 def test_unclear_cases_are_let_through_and_flagged_never_blocked(client):

@@ -1334,7 +1334,7 @@ async def _present_project(p: dict, user: dict) -> dict:
     pd = await _present_project_inner(p, user)
     pd["cover_refit"] = _cover_refit(p)
     pd["has_cover_design"] = _cover_design_path(str(p["_id"])).exists()
-    pd["files_erased_at"] = p.get("files_erased_at")
+    pd["files_erased_at"] = None if p.get("slots") else p.get("files_erased_at")   # uploaded again: no longer erased
     pd["files_kept_until"] = await _files_kept_until(p)
     return pd
 
@@ -2987,7 +2987,7 @@ async def _owned_export_path(project_id: str, export_name: str, request: Request
     fp = EXPORT_DIR / export_name
     if not fp.exists():
         if project.get("files_erased_at"):
-            raise HTTPException(410, "This file was erased 7 days after upload, as SparkPrep's 7-day rule says.")
+            raise HTTPException(410, "This book's time ran out, so its files were erased. Upload your files again to keep going.")
         raise HTTPException(404, "Export not found")
     return fp
 
@@ -3014,7 +3014,7 @@ async def download_export(project_id: str, export_name: str, request: Request):
     fp = EXPORT_DIR / export_name
     if not fp.exists():
         if project.get("files_erased_at"):
-            raise HTTPException(410, "This file was erased 7 days after upload, as SparkPrep's 7-day rule says.")
+            raise HTTPException(410, "This book's time ran out, so its files were erased. Upload your files again to keep going.")
         raise HTTPException(404, "Export not found")
     # A combined (cover + interior) project's export is a .zip bundling both
     # PDFs -- everything else is still a single .pdf, same as before.
@@ -6723,6 +6723,51 @@ async def admin_rebaseline_book(payload: RebaselineIn, _: dict = Depends(require
     await db.book_credits.update_one({"credit_id": active["credit_id"]}, {"$set": {"fingerprint": None}})
     await db.book_flags.update_many({"project_id": payload.project_id}, {"$set": {"reviewed": True}})
     return {"ok": True}
+
+
+@api_router.get("/admin/books")
+async def admin_books(_: dict = Depends(require_admin)):
+    """Every paid book an author has started, newest first, with its time left (the owner's "Paid books" list)."""
+    ent, now = book_pass.entitlements, datetime.now(timezone.utc)
+    latest: dict = {}
+    async for c in db.book_credits.find({}):
+        pid = c.get("project_id")
+        if pid and c.get("activated_at") and (
+                pid not in latest or ent.parse(c["activated_at"]) > ent.parse(latest[pid]["activated_at"])):
+            latest[pid] = c
+    books = []
+    for pid, c in latest.items():
+        p = await db.projects.find_one({"_id": ObjectId(pid)}) if ObjectId.is_valid(pid) else None
+        if not p:                                                       # the author deleted this book
+            continue
+        uid = c.get("user_id") or ""
+        u = await db.users.find_one({"_id": ObjectId(uid)}) if ObjectId.is_valid(uid) else None
+        ends, resets = ent.parse(c.get("window_ends_at")), c.get("resets") or []
+        books.append({"project_id": pid, "title": p.get("name") or "Untitled", "author": p.get("author_name") or "",
+                      "email": (u or {}).get("email") or "", "started_at": c["activated_at"],
+                      "ends_at": c.get("window_ends_at"), "active": bool(ends and ends > now),
+                      "files_erased": bool(p.get("files_erased_at")) and not p.get("slots"),
+                      "resets": len(resets), "last_reset_at": resets[-1]["at"] if resets else None})
+    books.sort(key=lambda b: ent.parse(b["started_at"]), reverse=True)
+    return {"books": books, "window_days": book_pass.PASS_WINDOW_DAYS}
+
+
+class BookResetIn(BaseModel):
+    project_id: str
+
+
+@api_router.post("/admin/books/reset")
+async def admin_reset_book(payload: BookResetIn, admin: dict = Depends(require_admin)):
+    """Owner only: start a paid book's days over, free (for example after a printer rejection)."""
+    p = await db.projects.find_one({"_id": ObjectId(payload.project_id)}) if ObjectId.is_valid(payload.project_id) else None
+    if not p:
+        raise HTTPException(404, "Book not found")
+    try:
+        c, changed = await book_pass.entitlements.reset_window(db, payload.project_id, by=admin["id"])
+    except book_pass.entitlements.NoStartedBook:
+        raise HTTPException(404, "This book was never paid for and started, so there is nothing to reset.")
+    return {"ok": True, "changed": changed, "ends_at": c["window_ends_at"], "resets": len(c.get("resets") or []),
+            "window_days": book_pass.PASS_WINDOW_DAYS}
 
 
 # New sign-ups for the owner's stats page (owner's ask 2026-11-30: send each new author a personal welcome note).

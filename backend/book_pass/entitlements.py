@@ -1,4 +1,4 @@
-"""Book credits and 7-day windows.
+"""Book credits and 14-day windows.
 
 A *credit* is the right to start ONE book. It comes from a one-time book pass, or from a subscription (N per
 billing period; unused ones expire at the period end). Starting a book on a project consumes a credit and opens a
@@ -119,6 +119,34 @@ async def activate_book(db, user_id: str, project_id: str, *, now: Optional[date
             c.update(project_id=project_id, activated_at=iso(now), window_ends_at=iso(ends), fingerprint=fingerprint)
             return c, True
     raise NoCredit()
+
+
+class NoStartedBook(Exception):
+    """That project has no started (paid) book to reset."""
+
+
+async def latest_started_credit(db, project_id: str) -> Optional[dict]:
+    """The book most recently started on a project, whether its days are still running or already over."""
+    found = [c async for c in db.book_credits.find({"project_id": project_id}) if c.get("activated_at")]
+    return max(found, key=lambda c: parse(c["activated_at"])) if found else None
+
+
+async def reset_window(db, project_id: str, *, by: str = "", now: Optional[datetime] = None) -> tuple[dict, bool]:
+    """Owner's reset (2026-12-24): the book's days start over from now, at no charge, even if they already ran out.
+    It is the same credit, so no extra book is given away and the same-book check stays as it was. A second press
+    within a minute changes nothing. Returns (credit, changed)."""
+    now = now or now_utc()
+    c = await latest_started_credit(db, project_id)
+    if not c:
+        raise NoStartedBook()
+    ends, old = now + timedelta(days=PASS_WINDOW_DAYS), parse(c.get("window_ends_at"))
+    if old and old > ends - timedelta(minutes=1):
+        return c, False
+    changes = {"window_ends_at": iso(ends),
+               "resets": [*(c.get("resets") or []), {"at": iso(now), "by": by, "previous_end": c.get("window_ends_at")}]}
+    await db.book_credits.update_one({"credit_id": c["credit_id"]}, {"$set": changes})
+    c.update(changes)
+    return c, True
 
 
 async def require_active_book(db, user_id: str, project_id: str, now: Optional[datetime] = None) -> dict:
