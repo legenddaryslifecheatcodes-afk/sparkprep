@@ -76,6 +76,7 @@ import author_studio
 import open_house
 import traffic
 import site_insights
+import supporters
 import board_feed
 import work_line
 import ai_credits
@@ -6861,6 +6862,8 @@ api_router.include_router(book_pass.build_router(db=db, get_current_user=get_cur
 # Legenddary SparkPrep Author Studio (members' workspace, 2026-11-25): /api/studio/*
 api_router.include_router(author_studio.build_router(db=db, get_current_user=get_current_user, stripe=stripe,
                                                      data_dir=DATA_DIR, is_admin=is_admin_user))
+# Founding Supporters ($500 or more, 30 places): /api/supporters
+api_router.include_router(supporters.build_router(db=db, stripe=stripe, get_current_user=get_current_user, is_admin=is_admin_user))
 # Site traffic tracker: POST /api/pv (public beacon from /track.js), GET /api/admin/traffic (owner only).
 api_router.include_router(traffic.build_router(db=db, require_admin=require_admin, client_ip=_client_ip,
                                               admin_email=lambda: ADMIN_EMAIL))

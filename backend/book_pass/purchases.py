@@ -166,6 +166,10 @@ def invoice_subscription_id(invoice) -> Optional[str]:
 async def on_session_paid(db, stripe, record: dict, session) -> None:
     """A checkout finished and Stripe says it is paid (webhook OR the customer's return page; idempotent)."""
     product, user_id, sid = record.get("product"), record.get("user_id"), record.get("session_id")
+    if product == "supporter":
+        import supporters
+        await supporters.on_paid(db, record)
+        return
     if product == "book_pass":
         await grant_credit(db, user_id, "pass", dedupe_key=f"session:{sid}", session_id=sid)
     elif product == "subscription":
