@@ -75,6 +75,7 @@ import book_pass
 import author_studio
 import open_house
 import ebook_check
+import assistant
 import traffic
 import site_insights
 import board_feed
@@ -6864,6 +6865,20 @@ api_router.include_router(author_studio.build_router(db=db, get_current_user=get
                                                      data_dir=DATA_DIR, is_admin=is_admin_user))
 # Free ebook check and fix (no account, nothing saved): POST /api/ebook/check and /api/ebook/fix.
 api_router.include_router(ebook_check.build_router(client_ip=_client_ip))
+
+
+async def _public_prices() -> dict:
+    """Today's prices as any visitor sees them, for the chat assistant."""
+    from book_pass import badges, config as prices
+    out = prices.public_pricing()
+    m = out["membership"]
+    out["founding"] = {"total": prices.FOUNDING_MEMBERS, "left": await badges.founding_left(db),
+                       "price_cents": badges.founding_price(m["price_cents"]),
+                       "book_price_cents": badges.founding_price(m["book_price_cents"])}
+    return out
+
+
+api_router.include_router(assistant.build_router(client_ip=_client_ip, get_prices=_public_prices, spine=spine_calc))
 # Site traffic tracker: POST /api/pv (public beacon from /track.js), GET /api/admin/traffic (owner only).
 api_router.include_router(traffic.build_router(db=db, require_admin=require_admin, client_ip=_client_ip,
                                               admin_email=lambda: ADMIN_EMAIL))
@@ -7204,6 +7219,7 @@ app.add_middleware(
         os.environ.get("FRONTEND_URL", "https://sparkprep.legenddary.com"),
         "https://sparkprepfinal.pages.dev",
         "https://sparkprep-live.pages.dev",
+        "https://legenddary-sparkprep.netlify.app",
         "http://localhost:3000",
     ],
     allow_origin_regex=r"https://[a-z0-9]+\.sparkprep-live\.pages\.dev",
