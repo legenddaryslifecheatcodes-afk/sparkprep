@@ -127,3 +127,4 @@ websockets==16.1.1
 yarl==1.24.5
 zipp==4.1.0
 opencv-contrib-python-headless==4.10.0.84  # AI Upscale: FSRCNN super-resolution (ai_superres.py)
+epubcheck==5.4.0  # the official W3C ebook checker (ebook_check.py); needs Java, installed in the Dockerfile
