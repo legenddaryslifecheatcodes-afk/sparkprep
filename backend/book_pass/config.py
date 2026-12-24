@@ -55,7 +55,7 @@ PLANS = {
                 "audience": "Small publishing houses"},
 }
 
-NEW_PRODUCTS = ("book_pass", "subscription")
+NEW_PRODUCTS = ("book_pass", "subscription", "supporter")
 
 # While a customer holds a book (unused credit or an active window) every plan-locked feature (AI cover, blurb
 # writer, interior composer, larger uploads ...) is unlocked. Team seats / white-label / bulk tools stay off.
