@@ -106,7 +106,7 @@ def test_the_real_server_answers_with_real_prices_and_the_real_calculator(monkey
     monkeypatch.setenv("SPARKPREP_PRICING_MODEL", "book_pass")
     _, sent = make(monkeypatch, [wants_spine(page_count=200, paper_type="white_50lb", trim_size="6x9",
                                              binding="paperback", platform="kdp"), said("0.45 inches.")])
-    origin = "https://legenddary-sparkprep.netlify.app"
+    origin = "https://sparkprep.legenddary.com"
     r = TestClient(server.app).post("/api/assistant", headers={"Origin": origin},
                                     json={"messages": [{"role": "user", "text": "How wide is my spine?"}]})
     assert r.json() == {"reply": "0.45 inches."}

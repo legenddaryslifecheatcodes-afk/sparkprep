@@ -7219,7 +7219,6 @@ app.add_middleware(
         os.environ.get("FRONTEND_URL", "https://sparkprep.legenddary.com"),
         "https://sparkprepfinal.pages.dev",
         "https://sparkprep-live.pages.dev",
-        "https://legenddary-sparkprep.netlify.app",
         "http://localhost:3000",
     ],
     allow_origin_regex=r"https://[a-z0-9]+\.sparkprep-live\.pages\.dev",
