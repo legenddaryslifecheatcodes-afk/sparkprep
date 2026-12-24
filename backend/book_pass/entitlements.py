@@ -266,7 +266,10 @@ async def membership_surely_over(db, stripe, user_id: str) -> bool:
 
 async def book_price_cents(db, user_id: str) -> int:
     """What ONE book costs this customer right now: the member price while a membership is active."""
-    return MEMBER_BOOK_PRICE_CENTS if await is_member(db, user_id) else BOOK_PASS_PRICE_CENTS
+    if not await is_member(db, user_id):
+        return BOOK_PASS_PRICE_CENTS
+    from . import badges
+    return badges.founding_price(MEMBER_BOOK_PRICE_CENTS) if await badges.has_discount(db, user_id) else MEMBER_BOOK_PRICE_CENTS
 
 
 async def summary(db, user_id: str, now: Optional[datetime] = None) -> dict:
@@ -287,9 +290,10 @@ async def summary(db, user_id: str, now: Optional[datetime] = None) -> dict:
             continue                              # an old ended membership never hides the active one
         sub = {"plan": s.get("plan"), "status": s.get("status"), "plan_name": PLANS.get(s.get("plan"), {}).get("name"),
                "cancel_at": s.get("cancel_at")}
+    from . import badges
     member = await is_member(db, user_id)
-    return {"available_books": available, "active_windows": windows, "subscription": sub, "is_member": member,
-            "book_price_cents": MEMBER_BOOK_PRICE_CENTS if member else BOOK_PASS_PRICE_CENTS,
+    return {"founding_discount": await badges.has_discount(db, user_id), "available_books": available, "active_windows": windows, "subscription": sub, "is_member": member,
+            "book_price_cents": await book_price_cents(db, user_id),
             "library_grace_days": MEMBER_LIBRARY_GRACE_DAYS}
 
 

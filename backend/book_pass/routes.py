@@ -3,11 +3,11 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
-from . import entitlements as ent
-from .config import (MEMBER_LIBRARY_GRACE_DAYS, PASS_WINDOW_DAYS, PLANS, BOOK_PASS_PRICE_CENTS, book_pass_on, public_pricing)
+from . import badges, entitlements as ent
+from .config import (FOUNDING_MEMBERS, FOUNDING_PERCENT_OFF, MEMBER_LIBRARY_GRACE_DAYS, PASS_WINDOW_DAYS, PLANS, BOOK_PASS_PRICE_CENTS, book_pass_on, public_pricing)
 from .purchases import start_checkout
 
 
@@ -31,8 +31,29 @@ def build_router(*, db, get_current_user, stripe, find_project) -> APIRouter:
             raise HTTPException(404, "Not available")
 
     @router.get("/pricing")
-    async def pricing():
-        return public_pricing()
+    async def pricing(request: Request):
+        """The prices, as THIS visitor would pay them: a signed-in founding member sees their 20% off."""
+        out = public_pricing()
+        if not book_pass_on():
+            return out
+        m = out["membership"]
+        off = badges.founding_price
+        try:
+            user = await get_current_user(request)
+            mine = await badges.has_discount(db, user["id"])
+            open_to_me = not await badges.badge_for(db, user["id"])        # someone who left can't join as founding again
+        except HTTPException:
+            mine, open_to_me = False, True
+        out["founding"] = {"percent": FOUNDING_PERCENT_OFF, "total": FOUNDING_MEMBERS, "mine": mine,
+                           "left": await badges.founding_left(db) if open_to_me else 0,
+                           "price_cents": off(m["price_cents"]), "book_price_cents": off(m["book_price_cents"])}
+        if mine:
+            m.update(price_cents=off(m["price_cents"]), book_price_cents=off(m["book_price_cents"]),
+                     saves_per_book_cents=out["book"]["price_cents"] - off(m["book_price_cents"]))
+            out["book"]["member_price_cents"] = m["book_price_cents"]
+            for k in ("audit", "advanced_audit"):
+                out[k]["price_cents"] = out[k]["credit_cents"] = off(out[k]["price_cents"])
+        return out
 
     @router.post("/payments/book-pass")
     async def buy_book(payload: PassIn, user: dict = Depends(get_current_user)):

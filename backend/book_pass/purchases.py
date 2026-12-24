@@ -13,7 +13,8 @@ from typing import Optional
 
 from fastapi import HTTPException
 
-from .config import (AUDIT_SPECIAL_CENTS, BOOK_PASS_PRICE_CENTS, MEMBER_BOOK_PRICE_CENTS, MEMBERSHIP_PLAN,
+from . import badges
+from .config import (AUDIT_SPECIAL_CENTS, BOOK_PASS_PRICE_CENTS, FOUNDING_PERCENT_OFF, MEMBER_BOOK_PRICE_CENTS, MEMBERSHIP_PLAN,
                      PASS_WINDOW_DAYS, PLANS)
 from .entitlements import (_get, book_price_cents, refresh_member_status, grant_credit, grant_for_invoice, is_member, register_subscription,
                            iso, now_utc)
@@ -93,16 +94,21 @@ async def start_checkout(*, db, stripe, user: dict, product: str, origin_url: st
     if product == "subscription" and plan == MEMBERSHIP_PLAN and await is_member(db, user["id"]):
         raise HTTPException(409, "You're already a SparkPrep member.")
 
+    founding = False
     if product == "book_pass":
         list_price = await book_price_cents(db, user["id"])      # member price while the membership is active
-        name = "SparkPrep Book (member price)" if list_price < BOOK_PASS_PRICE_CENTS else "SparkPrep Book Pass"
+        founding = await badges.has_discount(db, user["id"])
+        name = "SparkPrep Book (founding member price)" if founding else "SparkPrep Book (member price)" if list_price < BOOK_PASS_PRICE_CENTS else "SparkPrep Book Pass"
         desc = f"One book — cover, interior, or both — with {PASS_WINDOW_DAYS} days of unlimited exports."
         price_data = {"currency": "usd", "unit_amount": list_price, "product_data": {"name": name, "description": desc}}
         mode, sub_kwargs = "payment", {}
     else:
         p = PLANS[plan]
-        list_price = p["price_cents"]
-        desc = (f"Every book (cover, interior, or both) for the member price of ${MEMBER_BOOK_PRICE_CENTS / 100:.2f}. Cancel any time."
+        founding = plan == MEMBERSHIP_PLAN and await badges.can_join_as_founding(db, user["id"])
+        list_price = badges.founding_price(p["price_cents"]) if founding else p["price_cents"]
+        desc = (f"Founding member: {FOUNDING_PERCENT_OFF}% off for as long as you stay a member. Every book is ${badges.founding_price(MEMBER_BOOK_PRICE_CENTS) / 100:.2f}. Cancel any time."
+                if founding else
+                f"Every book (cover, interior, or both) for the member price of ${MEMBER_BOOK_PRICE_CENTS / 100:.2f}. Cancel any time."
                 if plan == MEMBERSHIP_PLAN else
                 f"{p['books_per_period']} book(s) each month, {PASS_WINDOW_DAYS} days of unlimited exports per book.")
         price_data = {"currency": "usd", "unit_amount": list_price, "recurring": {"interval": "month"},
@@ -118,6 +124,8 @@ async def start_checkout(*, db, stripe, user: dict, product: str, origin_url: st
     kwargs = dict(mode=mode, line_items=[{"price_data": price_data, "quantity": 1}],
                   success_url=f"{origin}/payment/success?session_id={{CHECKOUT_SESSION_ID}}",
                   cancel_url=f"{origin}/pricing", customer_email=user["email"], metadata=metadata, **sub_kwargs)
+    if founding and product == "subscription":
+        kwargs["expires_at"] = int(now_utc().timestamp()) + badges.CHECKOUT_MINUTES * 60    # the held spot is freed if unpaid
     if credit:
         metadata["audit_id"] = audit_id
         coupon = await asyncio.to_thread(stripe.Coupon.create, amount_off=credit, currency="usd", duration="once",
@@ -137,6 +145,7 @@ async def start_checkout(*, db, stripe, user: dict, product: str, origin_url: st
     await db.payment_transactions.insert_one({
         "session_id": session.id, "user_id": user["id"], "product": product, "plan": plan, "audit_id": audit_id,
         "amount": list_price - credit, "list_price": list_price, "audit_credit": credit, "currency": "usd",
+        "founding": founding,
         "status": "initiated", "payment_status": "pending", "created_at": iso(now_utc()),
     })
     return {"checkout_url": session.url, "session_id": session.id, "you_pay_cents": list_price - credit,
@@ -163,6 +172,8 @@ async def on_session_paid(db, stripe, record: dict, session) -> None:
         sub_id = sub_id if isinstance(sub_id, str) or sub_id is None else _get(sub_id, "id")
         if sub_id:
             await register_subscription(db, user_id=user_id, subscription_id=sub_id, plan=record.get("plan"))
+            if record.get("founding"):          # they paid the founding price, so they always get the founding price
+                await db.book_subscriptions.update_one({"subscription_id": sub_id}, {"$set": {"founding": True}})
             inv_id = _get(session, "invoice")
             inv_id = inv_id if isinstance(inv_id, str) or inv_id is None else _get(inv_id, "id")
             if inv_id:

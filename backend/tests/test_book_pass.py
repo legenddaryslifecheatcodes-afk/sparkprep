@@ -34,7 +34,8 @@ class Obj(dict):
 def book_mode(monkeypatch):
     monkeypatch.setenv("SPARKPREP_PRICING_MODEL", "book_pass")
     monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", SECRET)
-    for coll in ("book_credits", "book_subscriptions", "audits", "payment_transactions", "interior_checks"):
+    monkeypatch.setattr(book_pass.badges, "FOUNDING_MEMBERS", 0)      # regular prices; the founding tests turn it on
+    for coll in ("member_badges", "book_credits", "book_subscriptions", "audits", "payment_transactions", "interior_checks"):
         getattr(server.db, coll)._docs.clear()
     asyncio.run(server.db.users.update_one({"email": EMAIL}, {"$set": {"tier": "free", "beta_active": False}}))
 
@@ -839,3 +840,74 @@ def test_a_title_ocr_never_read_is_only_flagged_never_blocked():
     assert fpm.locked_name_verdict(lock, unreadable_at_start, other)[0] == "unclear"
     assert fpm.locked_name_verdict(lock, None, None)[0] == "ok"                                 # no cover text at all
     assert fpm.locked_name_verdict(lock, other, _cover_words("tiny"))[0] == "ok"              # too little read to judge
+
+
+# ---------------------------------------------------------------- founding members: 20% off while they stay
+@pytest.fixture
+def founding(monkeypatch):
+    monkeypatch.setattr(book_pass.badges, "FOUNDING_MEMBERS", 100)
+
+
+def charged(stripe_fake):
+    return stripe_fake["sessions"][-1]["line_items"][0]["price_data"]["unit_amount"]
+
+
+def join(client):
+    r = client.post("/api/payments/subscribe", json={"plan": "member", "origin_url": "https://sparkprep.legenddary.com"})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_founding_member_pays_20_percent_less_everywhere(client, stripe_fake, founding):
+    p = client.get("/api/pricing").json()
+    assert p["founding"] == {"percent": 20, "total": 100, "mine": False, "left": 100, "price_cents": 799, "book_price_cents": 3999}
+    assert p["membership"]["price_cents"] == 999                              # the regular price is still shown as regular
+    become_member(client, stripe_fake)
+    assert charged(stripe_fake) == 799 and stripe_fake["sessions"][-1]["expires_at"] - time.time() > 30 * 60
+    assert buy_pass(client)["you_pay_cents"] == 3999 and charged(stripe_fake) == 3999
+    asyncio.run(server.db.audits.insert_one({"audit_id": "aud_f", "paid": False, "file_type": "interior"}))
+    for level, cents in (("standard", 159), ("advanced", 799)):
+        assert client.post("/api/audit/aud_f/checkout", json={"origin_url": "https://x", "level": level}).status_code == 200
+        assert charged(stripe_fake) == cents
+    p = client.get("/api/pricing").json()                                     # and what they see is what they are charged
+    assert (p["audit"]["price_cents"], p["advanced_audit"]["price_cents"], p["membership"]["book_price_cents"]) == (159, 799, 3999)
+    assert p["founding"]["mine"] is True and client.get("/api/me/books").json()["founding_discount"] is True
+
+
+def test_founding_discount_is_gone_for_good_after_leaving(client, stripe_fake, founding):
+    become_member(client, stripe_fake)
+    asyncio.run(book_pass.purchases.on_subscription_updated(server.db, "sub_m", "past_due"))    # card failed: paused
+    assert buy_pass(client)["you_pay_cents"] == 7499
+    asyncio.run(book_pass.purchases.on_subscription_updated(server.db, "sub_m", "active"))      # fixed: back
+    assert buy_pass(client)["you_pay_cents"] == 3999
+    asyncio.run(book_pass.purchases.on_subscription_deleted(server.db, "sub_m"))                # left
+    assert buy_pass(client)["you_pay_cents"] == 7499
+    assert client.get("/api/pricing").json()["founding"]["left"] == 0
+    become_member(client, stripe_fake, sub="sub_back")                                          # came back
+    assert charged(stripe_fake) == 999 and buy_pass(client)["you_pay_cents"] == 4999
+
+
+def test_the_101st_member_pays_the_regular_price(client, stripe_fake, founding):
+    for i in range(99):
+        asyncio.run(book_pass.entitlements.register_subscription(server.db, user_id=f"m{i}", subscription_id=f"s{i}", plan="member"))
+    now = datetime.now(timezone.utc)
+    held = {"session_id": "held", "user_id": "someone", "product": "subscription", "founding": True, "payment_status": "pending"}
+    asyncio.run(server.db.payment_transactions.insert_one({**held, "created_at": now.isoformat()}))
+    join(client)
+    assert charged(stripe_fake) == 999                                        # the last spot is being paid for by someone else
+    asyncio.run(server.db.payment_transactions.update_one({"session_id": "held"}, {"$set": {"created_at": (now - timedelta(hours=1)).isoformat()}}))
+    join(client)
+    assert charged(stripe_fake) == 799                                        # they never paid, so the spot opened up again
+    asyncio.run(book_pass.entitlements.register_subscription(server.db, user_id="m99", subscription_id="s99", plan="member"))
+    join(client)
+    assert charged(stripe_fake) == 999
+
+
+def test_whoever_paid_the_founding_price_keeps_it_even_if_numbered_101(client, stripe_fake, founding):
+    join(client)
+    sid = stripe_fake["sessions"][-1]["id"]
+    for i in range(100):
+        asyncio.run(book_pass.entitlements.register_subscription(server.db, user_id=f"m{i}", subscription_id=f"s{i}", plan="member"))
+    stripe_fake["invoices"]["in_m"] = invoice("in_m", sub="sub_m")
+    hook(client, paid_session_event(sid, subscription="sub_m", invoice="in_m"))
+    assert buy_pass(client)["you_pay_cents"] == 3999

@@ -6109,7 +6109,8 @@ async def _audit_paid_cents(audit_id: str) -> int:
 
 
 async def _start_audit_checkout(a: dict, level: str, *, origin: str, success_url: str, cancel_url: str,
-                                email: Optional[str] = None, extra_tx: Optional[dict] = None) -> dict:
+                                email: Optional[str] = None, extra_tx: Optional[dict] = None,
+                                user_id: Optional[str] = None) -> dict:
     """The one checkout for both audits (the no-account /audit and the Editor's "See My Results"): the standard
     audit, the Advanced (every-page) Audit, or upgrading a paid standard audit to Advanced for the difference.
     Prices come from book_pass config (99-Day Special until it ends, then regular). Every payment is an
@@ -6129,6 +6130,10 @@ async def _start_audit_checkout(a: dict, level: str, *, origin: str, success_url
 
     upgrading = bool(a.get("paid"))
     price = book_pass.audit_level_price_cents(level, AUDIT_PRICE_CENTS)
+    if user_id and book_pass.book_pass_on():            # founding members pay 20% less here too
+        await book_pass.entitlements.refresh_member_status(db, stripe, user_id)
+        if await book_pass.badges.has_discount(db, user_id):
+            price = book_pass.badges.founding_price(price)
     amount = max(price - (await _audit_paid_cents(a["audit_id"]) if upgrading else 0), 50)
     advanced = level == "advanced"
     name = f"SparkPrep Advanced Audit — every page{' (upgrade)' if upgrading else ''}" if advanced else "SparkPrep Audit"
@@ -6165,13 +6170,17 @@ async def _mark_audit_paid(audit_id: str, level: Optional[str]):
 
 
 @api_router.post("/audit/{audit_id}/checkout")
-async def audit_checkout(audit_id: str, payload: AuditCheckoutIn):
+async def audit_checkout(audit_id: str, payload: AuditCheckoutIn, request: Request):
     a = await db.audits.find_one({"audit_id": audit_id})
     if not a:
         raise HTTPException(404, "Audit not found")
     origin = book_pass.purchases.safe_origin(payload.origin_url)
+    try:                                                # no account is needed; a signed-in founding member pays less
+        user_id = (await get_current_user(request))["id"]
+    except HTTPException:
+        user_id = None
     return await _start_audit_checkout(
-        a, payload.level, origin=origin,
+        a, payload.level, origin=origin, user_id=user_id,
         success_url=f"{origin}/audit/{audit_id}/report?session_id={{CHECKOUT_SESSION_ID}}",
         cancel_url=f"{origin}/audit/{audit_id}/{'report' if a.get('paid') else 'preview'}",
     )
@@ -6331,7 +6340,7 @@ async def results_unlock_checkout(project_id: str, payload: ResultsUnlockIn, use
 
     origin = book_pass.purchases.safe_origin(payload.origin_url)
     result = await _start_audit_checkout(
-        a, payload.level, origin=origin, email=user.get("email"),
+        a, payload.level, origin=origin, email=user.get("email"), user_id=user["id"],
         success_url=f"{origin}/editor/{project_id}?results_session={{CHECKOUT_SESSION_ID}}",
         cancel_url=f"{origin}/editor/{project_id}",
         extra_tx={"project_id": project_id, "user_id": user["id"]},
