@@ -5,8 +5,8 @@ and $inc are used, so it runs the same on MongoDB and on the in-memory dev datab
 
 Who can do what:
 - Members (active $9.99/month membership) and the owner can create and change everything.
-- Anyone who once was a member can still open and download what they stored (files are never held hostage),
-  but can't add or change anything until they rejoin.
+- A former member can still open and download what they stored for 30 days, but can't add or change anything
+  until they rejoin. After that it is erased.
 """
 from __future__ import annotations
 
@@ -25,7 +25,8 @@ from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 import site_insights
-from book_pass import entitlements as ent
+from book_pass import badges, entitlements as ent
+from book_pass.config import FOUNDING_MEMBERS, MEMBER_LIBRARY_GRACE_DAYS
 
 from . import config as C
 from . import library as L
@@ -47,6 +48,10 @@ def _clean(s: Optional[str], n: int = 200) -> Optional[str]:
     if s is None:
         return None
     return s.strip()[:n]
+
+
+class WallNameIn(BaseModel):
+    name: str = Field("", max_length=200)
 
 
 class BookIn(BaseModel):
@@ -185,6 +190,13 @@ def next_step(steps: List[dict]) -> Optional[dict]:
     return None
 
 
+def step_help(steps: List[dict]) -> List[dict]:
+    """The Members Library articles that fit where this book is right now."""
+    nxt = next_step(steps)
+    cards = {a["slug"]: L.card(a) for a in L.published()}
+    return [cards[s] for s in C.STEP_HELP[nxt["key"] if nxt else "published"] if s in cards]
+
+
 def word_stats(b: dict, today: Optional[date] = None) -> dict:
     today = today or datetime.now(timezone.utc).date()
     log = {e["day"]: e["words"] for e in (b.get("word_log") or [])}
@@ -199,6 +211,41 @@ def word_stats(b: dict, today: Optional[date] = None) -> dict:
     last14 = [{"day": (today - timedelta(days=i)).isoformat(), "words": log.get((today - timedelta(days=i)).isoformat(), 0)}
               for i in range(13, -1, -1)]
     return {"today": log.get(today.isoformat(), 0), "this_week": this_week, "streak_days": streak, "last_14_days": last14}
+
+
+async def _erase_books(db, storage, user_id: str) -> int:
+    n = 0
+    async for f in db.studio_files.find({"user_id": user_id}):
+        if not f.get("shares_key_of"):
+            storage.delete(f["storage_key"])
+            n += 1
+    await db.studio_files.delete_many({"user_id": user_id})
+    await db.studio_books.delete_many({"user_id": user_id})
+    return n
+
+
+async def erase_ended_libraries(*, db, stripe, data_dir: Path, is_admin, now: Optional[datetime] = None) -> List[str]:
+    """Owner's rule (2026-12-24): a member's books and files are kept as long as they are a member. After the
+    membership ends they can open and download them for 30 more days, then they are erased for good. Stripe is
+    asked again right before erasing, and any doubt keeps the files. Returns the users whose library was erased."""
+    now = now or datetime.now(timezone.utc)
+    users = {b["user_id"] async for b in db.studio_books.find({})}
+    erased = []
+    for uid in users:
+        await ent.refresh_member_status(db, stripe, uid)      # start the 30 days promptly when a membership ends
+        due = await ent.library_erase_at(db, uid)
+        if not due or now < due:
+            continue
+        try:
+            owner = await db.users.find_one({"_id": ObjectId(uid)})
+        except Exception:  # noqa: BLE001
+            continue
+        if not owner or is_admin({**owner, "id": uid}) or not await ent.membership_surely_over(db, stripe, uid):
+            continue
+        await _erase_books(db, make_storage(data_dir), uid)
+        await db.users.update_one({"_id": owner["_id"]}, {"$set": {"studio_erased_at": now.isoformat()}})
+        erased.append(uid)
+    return erased
 
 
 # ------------------------------------------------------------------ router
@@ -282,7 +329,7 @@ def build_router(*, db, get_current_user, stripe, data_dir: Path, is_admin) -> A
                 ledger=sorted(ledger, key=lambda e: e.get("day") or "", reverse=True),
                 totals={k: sum(e["amount_cents"] for e in ledger if e["kind"] == k) for k in ("expense", "marketing", "sale")},
                 copies_sold=sum(e.get("copies") or 0 for e in ledger if e["kind"] == "sale"),
-                files=await _files(b),
+                files=await _files(b), step_help=step_help(steps),
             )
         return out
 
@@ -295,10 +342,60 @@ def build_router(*, db, get_current_user, stripe, data_dir: Path, is_admin) -> A
     async def status(user: dict = Depends(get_current_user)):
         member = await _member(user)
         used = await _used_bytes(user["id"])
-        return {"member": member, "has_books": await db.studio_books.count_documents({"user_id": user["id"]}) > 0,
+        erase_at = None if member else await ent.library_erase_at(db, user["id"])
+        badge = await badges.badge_for(db, user["id"]) if member else None
+        if member and not badge:                 # the owner: a badge to look at, but never one of the 100 numbers
+            badge = {"number": None, "founding": True, "seen": bool(user.get("studio_welcome_seen_at"))}
+        elif badge and badge["founding"]:
+            badge["wall_name"] = (await db.member_badges.find_one({"user_id": user["id"]})).get("wall_name")
+        return {"member": member, "badge": badge, "erase_at": ent.iso(erase_at) if erase_at else None,
+                "grace_days": MEMBER_LIBRARY_GRACE_DAYS, "has_books": await db.studio_books.count_documents({"user_id": user["id"]}) > 0,
                 "storage": {"used_bytes": used, "quota_bytes": C.QUOTA_MB * 1024 * 1024, "where": storage.kind,
                             "max_file_mb": C.MAX_FILE_MB},
                 "folders": C.FOLDERS, "checklist": C.CHECKLIST, "readiness_steps": C.READINESS_STEPS}
+
+    @router.post("/welcome-seen")
+    async def welcome_seen(user: dict = Depends(get_current_user)):
+        """The big entrance plays by itself once; after that only when they click their badge."""
+        when = _now()
+        await badges.mark_seen(db, user["id"], when)
+        await db.users.update_one({"_id": ObjectId(user["id"])}, {"$set": {"studio_welcome_seen_at": when}})
+        return {"ok": True}
+
+    @router.get("/founding")
+    async def founding():
+        """Public: how many of the first 100 spots are really left."""
+        return {"total": FOUNDING_MEMBERS, "left": await badges.founding_left(db)}
+
+    @router.get("/wall")
+    async def founders_wall():
+        """Public: the Founders' Wall."""
+        return await badges.wall(db)
+
+    @router.get("/wall/me")
+    async def my_wall_spot(user: dict = Depends(get_current_user)):
+        b = await badges.badge_for(db, user["id"]) and await db.member_badges.find_one({"user_id": user["id"]})
+        mine = b and b["_id"] <= badges.FOUNDING_MEMBERS
+        return {"number": b["_id"] if mine else None, "name": b.get("wall_name") if mine else None, "is_owner": bool(is_admin(user))}
+
+    @router.post("/wall/name")
+    async def carve(payload: WallNameIn, user: dict = Depends(get_current_user)):
+        """A founding member picks the name on their own stone. An empty name takes it off again."""
+        try:
+            spot = await badges.carve_name(db, user["id"], payload.name)
+        except badges.BadName as e:
+            raise HTTPException(400, str(e))
+        if not spot:
+            raise HTTPException(403, "The wall is for the first 100 members.")
+        return spot
+
+    @router.post("/wall/{number}/clear")
+    async def clear_stone(number: int, user: dict = Depends(get_current_user)):
+        """Owner only: take a name off the public wall (rude, fake, or on request). The number stays theirs."""
+        if not is_admin(user):
+            raise HTTPException(403, "Only the site owner can do this.")
+        await db.member_badges.update_one({"_id": number}, {"$set": {"wall_name": None, "carved_at": None}})
+        return {"ok": True}
 
     @router.get("/books")
     async def list_books(user: dict = Depends(get_current_user)):

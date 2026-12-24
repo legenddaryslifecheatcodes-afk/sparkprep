@@ -1334,7 +1334,7 @@ async def _present_project(p: dict, user: dict) -> dict:
     pd = await _present_project_inner(p, user)
     pd["cover_refit"] = _cover_refit(p)
     pd["has_cover_design"] = _cover_design_path(str(p["_id"])).exists()
-    pd["files_erased_at"] = p.get("files_erased_at")
+    pd["files_erased_at"] = None if p.get("slots") else p.get("files_erased_at")   # uploaded again: no longer erased
     pd["files_kept_until"] = await _files_kept_until(p)
     return pd
 
@@ -2987,7 +2987,7 @@ async def _owned_export_path(project_id: str, export_name: str, request: Request
     fp = EXPORT_DIR / export_name
     if not fp.exists():
         if project.get("files_erased_at"):
-            raise HTTPException(410, "This file was erased 7 days after upload, as SparkPrep's 7-day rule says.")
+            raise HTTPException(410, "This book's time ran out, so its files were erased. Upload your files again to keep going.")
         raise HTTPException(404, "Export not found")
     return fp
 
@@ -3014,7 +3014,7 @@ async def download_export(project_id: str, export_name: str, request: Request):
     fp = EXPORT_DIR / export_name
     if not fp.exists():
         if project.get("files_erased_at"):
-            raise HTTPException(410, "This file was erased 7 days after upload, as SparkPrep's 7-day rule says.")
+            raise HTTPException(410, "This book's time ran out, so its files were erased. Upload your files again to keep going.")
         raise HTTPException(404, "Export not found")
     # A combined (cover + interior) project's export is a .zip bundling both
     # PDFs -- everything else is still a single .pdf, same as before.
@@ -3754,6 +3754,7 @@ async def payment_status(session_id: str):
         "status": record["status"],
         "payment_status": record["payment_status"],
         "tier": record.get("tier"),
+        "plan": record.get("plan"),
     }
 
 
@@ -3811,7 +3812,9 @@ async def stripe_webhook(request: Request):
     elif t == "checkout.session.expired":
         await book_pass.purchases.on_session_expired(db, obj)
     elif t == "customer.subscription.updated":
-        await book_pass.purchases.on_subscription_updated(db, obj_get("id"), obj_get("status"))
+        await book_pass.purchases.on_subscription_updated(
+            db, obj_get("id"), obj_get("status"),
+            obj.get("cancel_at") if isinstance(obj, dict) else getattr(obj, "cancel_at", None))
     elif t == "customer.subscription.deleted":
         await book_pass.purchases.on_subscription_deleted(db, obj_get("id"))
         # Downgrade the user to free when their subscription cancels
@@ -6106,7 +6109,8 @@ async def _audit_paid_cents(audit_id: str) -> int:
 
 
 async def _start_audit_checkout(a: dict, level: str, *, origin: str, success_url: str, cancel_url: str,
-                                email: Optional[str] = None, extra_tx: Optional[dict] = None) -> dict:
+                                email: Optional[str] = None, extra_tx: Optional[dict] = None,
+                                user_id: Optional[str] = None) -> dict:
     """The one checkout for both audits (the no-account /audit and the Editor's "See My Results"): the standard
     audit, the Advanced (every-page) Audit, or upgrading a paid standard audit to Advanced for the difference.
     Prices come from book_pass config (99-Day Special until it ends, then regular). Every payment is an
@@ -6126,6 +6130,10 @@ async def _start_audit_checkout(a: dict, level: str, *, origin: str, success_url
 
     upgrading = bool(a.get("paid"))
     price = book_pass.audit_level_price_cents(level, AUDIT_PRICE_CENTS)
+    if user_id and book_pass.book_pass_on():            # founding members pay 20% less here too
+        await book_pass.entitlements.refresh_member_status(db, stripe, user_id)
+        if await book_pass.badges.has_discount(db, user_id):
+            price = book_pass.badges.founding_price(price)
     amount = max(price - (await _audit_paid_cents(a["audit_id"]) if upgrading else 0), 50)
     advanced = level == "advanced"
     name = f"SparkPrep Advanced Audit — every page{' (upgrade)' if upgrading else ''}" if advanced else "SparkPrep Audit"
@@ -6162,13 +6170,17 @@ async def _mark_audit_paid(audit_id: str, level: Optional[str]):
 
 
 @api_router.post("/audit/{audit_id}/checkout")
-async def audit_checkout(audit_id: str, payload: AuditCheckoutIn):
+async def audit_checkout(audit_id: str, payload: AuditCheckoutIn, request: Request):
     a = await db.audits.find_one({"audit_id": audit_id})
     if not a:
         raise HTTPException(404, "Audit not found")
     origin = book_pass.purchases.safe_origin(payload.origin_url)
+    try:                                                # no account is needed; a signed-in founding member pays less
+        user_id = (await get_current_user(request))["id"]
+    except HTTPException:
+        user_id = None
     return await _start_audit_checkout(
-        a, payload.level, origin=origin,
+        a, payload.level, origin=origin, user_id=user_id,
         success_url=f"{origin}/audit/{audit_id}/report?session_id={{CHECKOUT_SESSION_ID}}",
         cancel_url=f"{origin}/audit/{audit_id}/{'report' if a.get('paid') else 'preview'}",
     )
@@ -6328,7 +6340,7 @@ async def results_unlock_checkout(project_id: str, payload: ResultsUnlockIn, use
 
     origin = book_pass.purchases.safe_origin(payload.origin_url)
     result = await _start_audit_checkout(
-        a, payload.level, origin=origin, email=user.get("email"),
+        a, payload.level, origin=origin, email=user.get("email"), user_id=user["id"],
         success_url=f"{origin}/editor/{project_id}?results_session={{CHECKOUT_SESSION_ID}}",
         cancel_url=f"{origin}/editor/{project_id}",
         extra_tx={"project_id": project_id, "user_id": user["id"]},
@@ -6725,6 +6737,51 @@ async def admin_rebaseline_book(payload: RebaselineIn, _: dict = Depends(require
     return {"ok": True}
 
 
+@api_router.get("/admin/books")
+async def admin_books(_: dict = Depends(require_admin)):
+    """Every paid book an author has started, newest first, with its time left (the owner's "Paid books" list)."""
+    ent, now = book_pass.entitlements, datetime.now(timezone.utc)
+    latest: dict = {}
+    async for c in db.book_credits.find({}):
+        pid = c.get("project_id")
+        if pid and c.get("activated_at") and (
+                pid not in latest or ent.parse(c["activated_at"]) > ent.parse(latest[pid]["activated_at"])):
+            latest[pid] = c
+    books = []
+    for pid, c in latest.items():
+        p = await db.projects.find_one({"_id": ObjectId(pid)}) if ObjectId.is_valid(pid) else None
+        if not p:                                                       # the author deleted this book
+            continue
+        uid = c.get("user_id") or ""
+        u = await db.users.find_one({"_id": ObjectId(uid)}) if ObjectId.is_valid(uid) else None
+        ends, resets = ent.parse(c.get("window_ends_at")), c.get("resets") or []
+        books.append({"project_id": pid, "title": p.get("name") or "Untitled", "author": p.get("author_name") or "",
+                      "email": (u or {}).get("email") or "", "started_at": c["activated_at"],
+                      "ends_at": c.get("window_ends_at"), "active": bool(ends and ends > now),
+                      "files_erased": bool(p.get("files_erased_at")) and not p.get("slots"),
+                      "resets": len(resets), "last_reset_at": resets[-1]["at"] if resets else None})
+    books.sort(key=lambda b: ent.parse(b["started_at"]), reverse=True)
+    return {"books": books, "window_days": book_pass.PASS_WINDOW_DAYS}
+
+
+class BookResetIn(BaseModel):
+    project_id: str
+
+
+@api_router.post("/admin/books/reset")
+async def admin_reset_book(payload: BookResetIn, admin: dict = Depends(require_admin)):
+    """Owner only: start a paid book's days over, free (for example after a printer rejection)."""
+    p = await db.projects.find_one({"_id": ObjectId(payload.project_id)}) if ObjectId.is_valid(payload.project_id) else None
+    if not p:
+        raise HTTPException(404, "Book not found")
+    try:
+        c, changed = await book_pass.entitlements.reset_window(db, payload.project_id, by=admin["id"])
+    except book_pass.entitlements.NoStartedBook:
+        raise HTTPException(404, "This book was never paid for and started, so there is nothing to reset.")
+    return {"ok": True, "changed": changed, "ends_at": c["window_ends_at"], "resets": len(c.get("resets") or []),
+            "window_days": book_pass.PASS_WINDOW_DAYS}
+
+
 # New sign-ups for the owner's stats page (owner's ask 2026-11-30: send each new author a personal welcome note).
 # Owner only. Lists real accounts made in the range (guests and the owner's own account left out) with what each did.
 @api_router.get("/admin/signups")
@@ -7080,6 +7137,25 @@ async def start_file_retention():
     task.add_done_callback(_BG_TASKS.discard)
 
 
+# ---- A cancelled member's Author Studio library: erased 30 days after the membership ends (owner, 2026-12-24) ----
+async def _member_library_loop():
+    while True:
+        try:
+            await author_studio.erase_ended_libraries(db=db, stripe=stripe, data_dir=DATA_DIR, is_admin=is_admin_user)
+        except Exception as e:                      # a failed run must never take the site down
+            await log_failure(db, "member_library", e)
+        await asyncio.sleep(60 * 60)
+
+
+@app.on_event("startup")
+async def start_member_library_rule():
+    if client is None:
+        return
+    task = asyncio.create_task(_member_library_loop())
+    _BG_TASKS.add(task)
+    task.add_done_callback(_BG_TASKS.discard)
+
+
 # Live numbers for the owner's progress board (owner, 2026-11-29): one counts-only log line every 2 minutes.
 @app.on_event("startup")
 async def start_board_feed():
@@ -7107,27 +7183,8 @@ except Exception as _brain_err:
     _brain_loaded = False
     logger.warning("brain_api router not loaded: %s", _brain_err)
 
-# Public library routes — no auth required, indexed by Google
-from author_studio import library as _lib
-
-@api_router.get("/library")
-async def public_library_list():
-    articles = _lib.published()
-    return {"articles": [_lib.card(a) for a in articles], "categories": _lib.CATEGORIES}
-
-@api_router.get("/library/{slug}")
-async def public_library_article(slug: str):
-    all_articles = _lib.published()
-    slug_map = {a["slug"]: a for a in all_articles}
-    for a in all_articles:
-        if a["slug"] == slug:
-            related = []
-            for rel_slug in a.get("related", []):
-                if rel_slug in slug_map:
-                    rel = slug_map[rel_slug]
-                    related.append({"slug": rel["slug"], "title": rel["title"], "minutes": rel.get("minutes"), "category_label": _lib.CATEGORIES.get(rel.get("category"), "Library")})
-            return {**_lib.card(a), "body": a["body"], "video_url": a.get("video_url"), "related": related}
-    raise HTTPException(status_code=404, detail="Article not found")
+# Members Library articles are members only: /api/studio/library (author_studio/routes.py). The public copies that
+# used to be here were removed 2026-12-24 (owner: members get exclusive info).
 
 app.include_router(api_router)
 
