@@ -74,6 +74,7 @@ import autofix_agents
 import book_pass
 import author_studio
 import open_house
+import ebook_check
 import traffic
 import site_insights
 import board_feed
@@ -6861,6 +6862,8 @@ api_router.include_router(book_pass.build_router(db=db, get_current_user=get_cur
 # Legenddary SparkPrep Author Studio (members' workspace, 2026-11-25): /api/studio/*
 api_router.include_router(author_studio.build_router(db=db, get_current_user=get_current_user, stripe=stripe,
                                                      data_dir=DATA_DIR, is_admin=is_admin_user))
+# Free ebook check and fix (no account, nothing saved): POST /api/ebook/check and /api/ebook/fix.
+api_router.include_router(ebook_check.build_router(client_ip=_client_ip))
 # Site traffic tracker: POST /api/pv (public beacon from /track.js), GET /api/admin/traffic (owner only).
 api_router.include_router(traffic.build_router(db=db, require_admin=require_admin, client_ip=_client_ip,
                                               admin_email=lambda: ADMIN_EMAIL))
