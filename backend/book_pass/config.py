@@ -18,7 +18,8 @@ PASS_WINDOW_DAYS = 14                   # unlimited exports for this long once a
 # membership ends; then they are erased (owner, 2026-12-24).
 MEMBER_LIBRARY_GRACE_DAYS = 30
 FOUNDING_MEMBERS = 100                  # the first 100 members get a numbered platinum Founding Member badge
-FOUNDING_PERCENT_OFF = 20               # ...and this much off everything on SparkPrep, for as long as they stay members
+FOUNDING_PERCENT_OFF = 20               # ...and this much off everything on SparkPrep while they stay members
+FOUNDING_STONE_MONTHS = 3               # ...and after this many paid months it is theirs for life, even if they cancel
 BOOK_PASS_PRICE_CENTS = 7499            # one book, no membership
 MEMBER_BOOK_PRICE_CENTS = 4999          # one book for a SparkPrep member (same price for cover, interior, or both)
 MEMBERSHIP_PLAN = "member"              # the $9.99/month membership: no books included, it lowers every book's price

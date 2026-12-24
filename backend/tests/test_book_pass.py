@@ -60,6 +60,7 @@ def stripe_fake(monkeypatch):
     monkeypatch.setattr(server.stripe.checkout.Session, "expire", lambda sid: (st["expired"].append(sid), st["objects"][sid].update(status="expired")))
     monkeypatch.setattr(server.stripe.Coupon, "create", coupon)
     monkeypatch.setattr(server.stripe.Invoice, "retrieve", lambda iid: st["invoices"][iid])
+    monkeypatch.setattr(server.stripe.Invoice, "list", lambda **kw: Obj(data=st.get("paid_months", {}).get(kw["subscription"], [])))
     monkeypatch.setattr(server.stripe.Subscription, "retrieve", lambda sid: st["subs"][sid])
     return st
 
@@ -860,7 +861,7 @@ def join(client):
 
 def test_founding_member_pays_20_percent_less_everywhere(client, stripe_fake, founding):
     p = client.get("/api/pricing").json()
-    assert p["founding"] == {"percent": 20, "total": 100, "mine": False, "left": 100, "price_cents": 799, "book_price_cents": 3999}
+    assert p["founding"] == {"percent": 20, "total": 100, "mine": False, "stone_months": 3, "left": 100, "price_cents": 799, "book_price_cents": 3999}
     assert p["membership"]["price_cents"] == 999                              # the regular price is still shown as regular
     become_member(client, stripe_fake)
     assert charged(stripe_fake) == 799 and stripe_fake["sessions"][-1]["expires_at"] - time.time() > 30 * 60
@@ -874,7 +875,7 @@ def test_founding_member_pays_20_percent_less_everywhere(client, stripe_fake, fo
     assert p["founding"]["mine"] is True and client.get("/api/me/books").json()["founding_discount"] is True
 
 
-def test_founding_discount_is_gone_for_good_after_leaving(client, stripe_fake, founding):
+def test_founding_discount_is_gone_for_good_after_leaving_early(client, stripe_fake, founding):
     become_member(client, stripe_fake)
     asyncio.run(book_pass.purchases.on_subscription_updated(server.db, "sub_m", "past_due"))    # card failed: paused
     assert buy_pass(client)["you_pay_cents"] == 7499
@@ -911,3 +912,71 @@ def test_whoever_paid_the_founding_price_keeps_it_even_if_numbered_101(client, s
     stripe_fake["invoices"]["in_m"] = invoice("in_m", sub="sub_m")
     hook(client, paid_session_event(sid, subscription="sub_m", invoice="in_m"))
     assert buy_pass(client)["you_pay_cents"] == 3999
+
+
+def paid_months(stripe_fake, n, last_end, sub="sub_m"):
+    """n paid monthly invoices, the last one's month ending at last_end."""
+    stripe_fake["paid_months"] = {sub: [Obj(invoice(f"in_{i}", sub=sub, period_end=last_end - timedelta(days=30 * i)), amount_paid=799) for i in range(n)]}
+    asyncio.run(book_pass.badges.ensure_badges(server.db))
+    asyncio.run(server.db.member_badges.update_one({"subscription_id": sub}, {"$set": {"counted_at": None}}))
+
+
+def test_after_three_paid_months_the_discount_is_for_life_even_if_they_cancel(client, stripe_fake, founding):
+    become_member(client, stripe_fake)
+    now = datetime.now(timezone.utc)
+    paid_months(stripe_fake, 3, now + timedelta(days=10))                     # third month paid but not finished yet
+    f = client.get("/api/me/books").json()["founder"]
+    assert (f["months_paid"], f["months_needed"], f["stone"]) == (3, 3, False) and f["stone_at"]
+    asyncio.run(server.db.member_badges.update_one({"subscription_id": "sub_m"}, {"$set": {"stone_at": (now - timedelta(minutes=1)).isoformat()}}))
+    asyncio.run(book_pass.purchases.on_subscription_deleted(server.db, "sub_m"))                # third month over, they left
+    assert client.get("/api/me/books").json()["founder"]["stone"] is True
+    assert buy_pass(client)["you_pay_cents"] == 5999                          # 20% off the regular book price
+    p = client.get("/api/pricing").json()
+    assert (p["book"]["price_cents"], p["membership"]["price_cents"], p["audit"]["price_cents"], p["founding"]["left"]) == (5999, 799, 159, 0)
+    asyncio.run(server.db.audits.insert_one({"audit_id": "aud_life", "paid": False, "file_type": "interior"}))
+    assert client.post("/api/audit/aud_life/checkout", json={"origin_url": "https://x"}).status_code == 200 and charged(stripe_fake) == 159
+    become_member(client, stripe_fake, sub="sub_back")                        # and joining again costs the founding price
+    assert charged(stripe_fake) == 799 and "expires_at" not in stripe_fake["sessions"][-1]
+    assert buy_pass(client)["you_pay_cents"] == 3999
+
+
+def test_the_third_month_is_still_counted_when_we_only_find_out_after_they_left(client, stripe_fake, founding):
+    become_member(client, stripe_fake)
+    paid_months(stripe_fake, 3, datetime.now(timezone.utc) - timedelta(hours=1))
+    asyncio.run(book_pass.purchases.on_subscription_deleted(server.db, "sub_m"))
+    assert buy_pass(client)["you_pay_cents"] == 5999
+
+
+def test_two_paid_months_or_free_months_are_not_enough(client, stripe_fake, founding):
+    become_member(client, stripe_fake)
+    paid_months(stripe_fake, 3, datetime.now(timezone.utc) - timedelta(hours=1))
+    stripe_fake["paid_months"]["sub_m"][0]["amount_paid"] = 0
+    asyncio.run(book_pass.purchases.on_subscription_deleted(server.db, "sub_m"))
+    assert client.get("/api/me/books").json()["founder"]["months_paid"] == 2
+    assert buy_pass(client)["you_pay_cents"] == 7499
+
+
+def test_founders_wall(client, stripe_fake, founding):
+    assert client.post("/api/studio/wall/name", json={"name": "Not A Member"}).status_code == 403
+    become_member(client, stripe_fake)
+    assert client.get("/api/studio/wall/me").json() == {"number": 1, "name": None, "is_owner": False}
+    bare = TestClient(server.app)                                             # no account: the wall is public
+    w = bare.get("/api/studio/wall").json()
+    assert w["founders"] == [{"number": 1, "name": None, "joined": None}] and w["left"] == 99      # never shows a name nobody chose to put there
+    for bad in ("www.buy-now.com", "a@b.com", "<b>x</b>", "x" * 33, "!!"):
+        assert client.post("/api/studio/wall/name", json={"name": bad}).status_code == 400, bad
+    assert client.post("/api/studio/wall/name", json={"name": "  Zo\u00eb   O'Neil-Smith Jr. "}).json()["name"] == "Zo\u00eb O'Neil-Smith Jr."
+    w = bare.get("/api/studio/wall").json()
+    assert w["founders"][0]["name"] == "Zo\u00eb O'Neil-Smith Jr." and w["founders"][0]["joined"] and w["newest"] == 1 and EMAIL not in json.dumps(w)
+    assert client.post("/api/studio/wall/1/clear").status_code == 403         # only the owner can clear a stone
+    assert bare.post("/api/studio/wall/name", json={"name": "Hacker"}).status_code == 401
+    asyncio.run(book_pass.purchases.on_subscription_deleted(server.db, "sub_m"))
+    assert bare.get("/api/studio/wall").json()["founders"][0]["name"]         # leaving doesn't erase their place
+    client.post("/api/studio/wall/name", json={"name": ""})
+    assert bare.get("/api/studio/wall").json()["founders"][0]["name"] is None
+
+
+def test_the_date_in_the_stone_is_the_day_they_first_joined():
+    assert book_pass.badges.joined_day("2027-01-01T03:30:00+00:00") == "2026-12-31"     # still New Year's Eve in the US
+    assert book_pass.badges.joined_day("2027-01-01T15:00:00+00:00") == "2027-01-01"
+    assert book_pass.badges.joined_day(None) is None

@@ -354,7 +354,7 @@ def test_badges_are_numbered_in_order_and_the_first_100_are_founding(client, no_
 def test_new_member_sees_the_entrance_once(client, no_members):
     assert client.get("/api/studio/founding").json() == {"total": 100, "left": 100}
     asyncio.run(ent.register_subscription(server.db, user_id=uid(), subscription_id="sub_b", plan="member"))
-    assert client.get("/api/studio/status").json()["badge"] == {"number": 1, "founding": True, "seen": False}
+    assert client.get("/api/studio/status").json()["badge"] == {"number": 1, "founding": True, "seen": False, "wall_name": None}
     assert client.get("/api/studio/founding").json()["left"] == 99
     client.post("/api/studio/welcome-seen")
     assert client.get("/api/studio/status").json()["badge"]["seen"] is True

@@ -197,6 +197,8 @@ async def refresh_member_status(db, stripe, user_id: str, *, max_age_hours: floa
         if new_status in ENDED_STATUSES:
             upd["ended_at"] = iso(now)            # the 30 library days count from when we could first tell them
         await db.book_subscriptions.update_one({"subscription_id": sub_id}, {"$set": upd})
+    from . import badges
+    await badges.count_paid_months(db, stripe, user_id)     # founding members: how close to "for life"
 
 
 # ------------------------------------------------------------------ cancelling, and the 30 library days after it
@@ -266,10 +268,9 @@ async def membership_surely_over(db, stripe, user_id: str) -> bool:
 
 async def book_price_cents(db, user_id: str) -> int:
     """What ONE book costs this customer right now: the member price while a membership is active."""
-    if not await is_member(db, user_id):
-        return BOOK_PASS_PRICE_CENTS
     from . import badges
-    return badges.founding_price(MEMBER_BOOK_PRICE_CENTS) if await badges.has_discount(db, user_id) else MEMBER_BOOK_PRICE_CENTS
+    price = MEMBER_BOOK_PRICE_CENTS if await is_member(db, user_id) else BOOK_PASS_PRICE_CENTS
+    return badges.founding_price(price) if await badges.has_discount(db, user_id) else price
 
 
 async def summary(db, user_id: str, now: Optional[datetime] = None) -> dict:
@@ -292,7 +293,8 @@ async def summary(db, user_id: str, now: Optional[datetime] = None) -> dict:
                "cancel_at": s.get("cancel_at")}
     from . import badges
     member = await is_member(db, user_id)
-    return {"founding_discount": await badges.has_discount(db, user_id), "available_books": available, "active_windows": windows, "subscription": sub, "is_member": member,
+    f = await badges.founder_status(db, user_id)
+    return {"founding_discount": bool(f and f["discount"]), "founder": f, "available_books": available, "active_windows": windows, "subscription": sub, "is_member": member,
             "book_price_cents": await book_price_cents(db, user_id),
             "library_grace_days": MEMBER_LIBRARY_GRACE_DAYS}
 

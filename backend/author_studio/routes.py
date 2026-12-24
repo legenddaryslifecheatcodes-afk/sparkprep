@@ -50,6 +50,10 @@ def _clean(s: Optional[str], n: int = 200) -> Optional[str]:
     return s.strip()[:n]
 
 
+class WallNameIn(BaseModel):
+    name: str = Field("", max_length=200)
+
+
 class BookIn(BaseModel):
     title: str = Field(..., min_length=1, max_length=200)
     subtitle: Optional[str] = None
@@ -342,6 +346,8 @@ def build_router(*, db, get_current_user, stripe, data_dir: Path, is_admin) -> A
         badge = await badges.badge_for(db, user["id"]) if member else None
         if member and not badge:                 # the owner: a badge to look at, but never one of the 100 numbers
             badge = {"number": None, "founding": True, "seen": bool(user.get("studio_welcome_seen_at"))}
+        elif badge and badge["founding"]:
+            badge["wall_name"] = (await db.member_badges.find_one({"user_id": user["id"]})).get("wall_name")
         return {"member": member, "badge": badge, "erase_at": ent.iso(erase_at) if erase_at else None,
                 "grace_days": MEMBER_LIBRARY_GRACE_DAYS, "has_books": await db.studio_books.count_documents({"user_id": user["id"]}) > 0,
                 "storage": {"used_bytes": used, "quota_bytes": C.QUOTA_MB * 1024 * 1024, "where": storage.kind,
@@ -360,6 +366,36 @@ def build_router(*, db, get_current_user, stripe, data_dir: Path, is_admin) -> A
     async def founding():
         """Public: how many of the first 100 spots are really left."""
         return {"total": FOUNDING_MEMBERS, "left": await badges.founding_left(db)}
+
+    @router.get("/wall")
+    async def founders_wall():
+        """Public: the Founders' Wall."""
+        return await badges.wall(db)
+
+    @router.get("/wall/me")
+    async def my_wall_spot(user: dict = Depends(get_current_user)):
+        b = await badges.badge_for(db, user["id"]) and await db.member_badges.find_one({"user_id": user["id"]})
+        mine = b and b["_id"] <= badges.FOUNDING_MEMBERS
+        return {"number": b["_id"] if mine else None, "name": b.get("wall_name") if mine else None, "is_owner": bool(is_admin(user))}
+
+    @router.post("/wall/name")
+    async def carve(payload: WallNameIn, user: dict = Depends(get_current_user)):
+        """A founding member picks the name on their own stone. An empty name takes it off again."""
+        try:
+            spot = await badges.carve_name(db, user["id"], payload.name)
+        except badges.BadName as e:
+            raise HTTPException(400, str(e))
+        if not spot:
+            raise HTTPException(403, "The wall is for the first 100 members.")
+        return spot
+
+    @router.post("/wall/{number}/clear")
+    async def clear_stone(number: int, user: dict = Depends(get_current_user)):
+        """Owner only: take a name off the public wall (rude, fake, or on request). The number stays theirs."""
+        if not is_admin(user):
+            raise HTTPException(403, "Only the site owner can do this.")
+        await db.member_badges.update_one({"_id": number}, {"$set": {"wall_name": None, "carved_at": None}})
+        return {"ok": True}
 
     @router.get("/books")
     async def list_books(user: dict = Depends(get_current_user)):
