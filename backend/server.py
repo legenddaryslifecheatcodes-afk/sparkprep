@@ -75,6 +75,7 @@ import book_pass
 import author_studio
 import open_house
 import ebook_check
+import ai_key
 import assistant
 import traffic
 import site_insights
@@ -4288,7 +4289,7 @@ async def manuscript_preview(file_id: str, request: Request):
 # same pattern as the Stripe checkout routes above.
 import json as _json
 
-ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
+ANTHROPIC_API_KEY = ai_key.load(DATA_DIR)   # saved by the owner on /admin/ai-key, or from the server settings
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")  # AI Cover Generation + AI Upscale (OpenAI Image API)
 ANTHROPIC_BLURB_MODEL = os.environ.get("ANTHROPIC_BLURB_MODEL", "claude-sonnet-4-5-20250929")
 
@@ -6879,6 +6880,15 @@ async def _public_prices() -> dict:
 
 
 api_router.include_router(assistant.build_router(client_ip=_client_ip, get_prices=_public_prices, spine=spine_calc))
+
+
+def _use_ai_key(key: str):
+    global ANTHROPIC_API_KEY
+    ANTHROPIC_API_KEY = key
+
+
+# Owner-only: paste the AI key on the site (GET/POST /api/admin/ai-key).
+api_router.include_router(ai_key.build_router(require_admin=require_admin, data_dir=DATA_DIR, on_change=_use_ai_key))
 # Site traffic tracker: POST /api/pv (public beacon from /track.js), GET /api/admin/traffic (owner only).
 api_router.include_router(traffic.build_router(db=db, require_admin=require_admin, client_ip=_client_ip,
                                               admin_email=lambda: ADMIN_EMAIL))
