@@ -4,6 +4,11 @@ ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / ".env")
 
 import os
+
+# Reading the words on a cover: one thread per reading. Left alone, each reading grabs every processor, and two
+# covers read at the same moment can stall each other for minutes (seen 2026-12-26). One at a time is also faster.
+os.environ.setdefault("OMP_THREAD_LIMIT", "1")
+
 import base64
 import io
 import re
@@ -2099,6 +2104,9 @@ def _scan_slot_sync(p: dict, slot: Optional[str], stored_filename: str) -> dict:
     plat = PLATFORMS.get(p["platform"], PLATFORMS["kdp"])
     metadata = analyze_file(str(file_path))
     effective_slot = slot or "full_wrap"
+    stored = (p.get("slots") or {}).get(slot) if slot else p.get("file_metadata")
+    if (stored or {}).get("stored_filename") == stored_filename and stored.get("upscale"):
+        metadata["upscale"] = stored["upscale"]          # so a rescan still says the picture was enlarged
     final_w, final_h = _target_inches_for_slot(p, effective_slot)
     spine_kwargs = {}
     if effective_slot == "full_wrap":
@@ -2229,9 +2237,10 @@ async def autofix_verified(project_id: str, request: Request, slot: str = None, 
         ai_review=ai_review, log=log,
         tiebreak_fn=tiebreak_fn, record_disagreement=record_disagreement,
         picture_url=(f"/api/projects/{project_id}/slot/{slot}/preview" if slot else f"/api/projects/{project_id}/preview"),
-        on_unsolved=lambda issues: _record_unsolved_case(project_id, user["id"], "repair_bay", [slot] if slot else [],
-                                                         [{"title": i.get("label") or i.get("id"), "why": i.get("message", ""),
-                                                           "id": i.get("id")} for i in issues]),
+        on_unsolved=lambda issues, undone_because=None: _record_unsolved_case(
+            project_id, user["id"], "repair_bay", [slot] if slot else [],
+            [{"title": i.get("label") or i.get("id"), "why": i.get("message", ""), "id": i.get("id")} for i in issues],
+            undone_because=undone_because),
         budget_s=(85.0 if stream else REQUEST_TIMEOUT_S - 5.0) if autofix_agents.common.time_limits_on() else REQUEST_TIMEOUT_S,
     )
     queue: asyncio.Queue = asyncio.Queue()
@@ -2694,6 +2703,7 @@ async def _export_project_core(project_id: str, user: dict, request_id: str = ""
                     color_profile=color_profile,
                     producer_name=producer_name,
                     grayscale=p.get("paper_type", "white_50lb") in BLACK_AND_WHITE_PAPERS,
+                    ink_limit=TAC_THRESHOLD_BY_PLATFORM.get(platform_key, TAC_THRESHOLD_DEFAULT),
                 )
             else:
                 # Image-source interior (e.g. a single scanned page) → rasterized single-page flow
@@ -6628,7 +6638,8 @@ _CASE_FILE_FACTS = ("format", "is_pdf", "width_px", "height_px", "dpi_x", "dpi_y
                     "has_transparency", "pdf_pages", "file_size", "size_bytes")
 
 
-async def _record_unsolved_case(project_id: str, user_id: str, source: str, slots: list, open_items: list) -> None:
+async def _record_unsolved_case(project_id: str, user_id: str, source: str, slots: list, open_items: list,
+                                undone_because: Optional[str] = None) -> None:
     """Keeps the details of an issue SparkPrep couldn't fix. The same project + same open issues is one
     case (seen again -> its count goes up)."""
     if not open_items:
@@ -6640,7 +6651,8 @@ async def _record_unsolved_case(project_id: str, user_id: str, source: str, slot
     now = datetime.now(timezone.utc).isoformat()
     existing = await db.unsolved_cases.find_one({"key": key, "solved": False})
     if existing:
-        await db.unsolved_cases.update_one({"_id": existing["_id"]}, {"$set": {"last_seen": now}, "$inc": {"times_seen": 1}})
+        await db.unsolved_cases.update_one({"_id": existing["_id"]}, {
+            "$set": {"last_seen": now, "undone_because": undone_because}, "$inc": {"times_seen": 1}})
         return
     file_facts = {}
     for slot in slots:
@@ -6654,7 +6666,7 @@ async def _record_unsolved_case(project_id: str, user_id: str, source: str, slot
         "paper_type": p.get("paper_type"), "page_count": p.get("page_count"),
         "spine_width_override": p.get("spine_width_override"), "slots": slots, "file_facts": file_facts,
         "open": [{"title": o.get("title"), "why": o.get("why", ""), "id": o.get("id")} for o in open_items],
-        "created_at": now, "last_seen": now, "times_seen": 1, "solved": False,
+        "undone_because": undone_because, "created_at": now, "last_seen": now, "times_seen": 1, "solved": False,
     })
 
 
