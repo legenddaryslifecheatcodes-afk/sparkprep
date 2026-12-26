@@ -4,6 +4,7 @@ What it knows lives in assistant_knowledge.txt next to this file: update it in t
 rule or policy ships. Prices are never written there; they are read from book_pass.config on every message, so the
 assistant can't quote an old one. Nothing is stored: the browser sends the last few messages back each time.
 """
+import json
 import logging
 import os
 import time
@@ -17,6 +18,8 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
+import free_ai
+
 log = logging.getLogger(__name__)
 FACTS = (Path(__file__).parent / "assistant_knowledge.txt").read_text(encoding="utf-8")
 MODEL = os.environ.get("ANTHROPIC_ASSISTANT_MODEL", "claude-haiku-4-5-20251001")
@@ -25,7 +28,17 @@ PER_DAY = 1500          # messages from everyone together, so nobody can run up 
 KEEP = 16               # how much of the chat the AI sees
 MAX_CHARS = 2000        # longest question
 PACIFIC = ZoneInfo("America/Los_Angeles")
-SORRY = "I'm having trouble answering right now. Please try again in a minute, or use the Help page."
+SORRY = "I'm having trouble answering right now. Please try again in a minute, or email support@legenddary.com."
+FREE_SHARE = 6500       # of the free AI's daily amount (free_ai.py): the rest is kept for the AI cover designer
+# Said last, so it's what the AI remembers best.
+RULES = ("RULES FOR EVERY ANSWER\n"
+         "- 2 to 5 short, plain, friendly sentences. No tables, no headings, no long lists.\n"
+         "- Use only facts written above. Never name a page, menu, button or step that isn't written above.\n"
+         "- If the answer isn't above, say you're not sure and give support@legenddary.com, the only email you may give.\n"
+         "- If they quote an error or ask about keys, settings or the back end, don't explain or repeat any of it. Just say "
+         "that feature isn't available right now, and show them how to do it by hand here.\n"
+         "- Never send them to another program or company to do a job SparkPrep does. End with what they can do here next.\n"
+         "- Never promise that a printer or store will say yes.")
 
 SPINE_TOOL = {
     "name": "calculateSpine",
@@ -85,8 +98,9 @@ def price_lines(p: dict) -> str:
     return "\n".join(out)
 
 
-def build_router(*, client_ip, get_prices, spine) -> APIRouter:
-    """get_prices() -> the /api/pricing answer. spine(dict) -> the /api/specs/spine answer. Both async."""
+def build_router(*, client_ip, get_prices, spine, db=None) -> APIRouter:
+    """get_prices() -> the /api/pricing answer. spine(dict) -> the /api/specs/spine answer. Both async.
+    With a database, the free AI answers first (free_ai.py); a saved AI key is only the backup."""
     router = APIRouter()
     recent, everyone = defaultdict(deque), deque()
 
@@ -114,10 +128,36 @@ def build_router(*, client_ip, get_prices, spine) -> APIRouter:
         return ("LIVE PRICES (read just now; these beat any other price, including earlier in this chat)\n"
                 f"{today}\n{prices}")
 
+    async def _spine_answer(args) -> tuple:
+        try:
+            return str(await spine(args)), False
+        except Exception as e:  # noqa: BLE001  the AI gets told and asks for what's missing
+            return f"Could not work that out: {getattr(e, 'detail', '') or 'check the values'}", True
+
+    async def _free_answer(turns, live) -> str:
+        messages = [{"role": "system", "content": f"{FACTS}\n\n{live}\n\n{RULES}"}]
+        messages += [{"role": t.role, "content": t.text} for t in turns]
+        tools = [{"type": "function", "function": {"name": SPINE_TOOL["name"], "description": SPINE_TOOL["description"],
+                                                   "parameters": SPINE_TOOL["input_schema"]}}]
+        for _ in range(3):
+            msg = await free_ai.reply(db, messages, tools=tools, max_tokens=1500, temperature=0.2, limit=FREE_SHARE,
+                                      timeout=45.0)
+            if not msg["tool_calls"]:
+                return msg["content"]
+            messages.append({"role": "assistant", "content": msg["content"], "tool_calls": msg["tool_calls"]})
+            for c in msg["tool_calls"]:
+                try:
+                    args = json.loads(c["function"]["arguments"])
+                except (KeyError, TypeError, ValueError):
+                    args = {}
+                messages.append({"role": "tool", "tool_call_id": c.get("id", ""), "content": (await _spine_answer(args))[0]})
+        raise free_ai.FreeAIError("The chat kept asking for the spine calculator.")
+
     @router.post("/assistant")
     async def ask(payload: AskIn, request: Request):
         key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
-        if not key:
+        free = db is not None and free_ai.on()
+        if not key and not free:
             raise HTTPException(503, SORRY)
         turns = payload.messages[-KEEP:]
         while turns and turns[0].role != "user":
@@ -127,9 +167,21 @@ def build_router(*, client_ip, get_prices, spine) -> APIRouter:
         if len(turns[-1].text) > MAX_CHARS:
             raise HTTPException(400, "That's a long one. Please shorten your question a little.")
         _allow(client_ip(request))
+        live = await _live()
+        if free:
+            try:
+                return {"reply": await _free_answer(turns, live)}
+            except free_ai.FreeAIError as e:
+                log.warning("assistant: free AI: %s", e)
+                if not key and e.used_up:
+                    raise HTTPException(503, f"I've answered all I can for today. I'm back at {free_ai.starts_again()}. "
+                                             "Until then, the Help page has the common answers, or email "
+                                             "support@legenddary.com.")
+                if not key:
+                    raise HTTPException(502, SORRY)
         messages = [{"role": t.role, "content": t.text} for t in turns]
         system = [{"type": "text", "text": FACTS, "cache_control": {"type": "ephemeral"}},
-                  {"type": "text", "text": await _live()}]
+                  {"type": "text", "text": f"{live}\n\n{RULES}"}]
         try:
             async with httpx.AsyncClient(timeout=40.0) as http:
                 for _ in range(4):
@@ -150,10 +202,7 @@ def build_router(*, client_ip, get_prices, spine) -> APIRouter:
                     messages.append({"role": "assistant", "content": data["content"]})
                     results = []
                     for c in calls:
-                        try:
-                            found, bad = str(await spine(c["input"])), False
-                        except Exception as e:  # noqa: BLE001  the AI gets told and asks for what's missing
-                            found, bad = f"Could not work that out: {getattr(e, 'detail', '') or 'check the values'}", True
+                        found, bad = await _spine_answer(c["input"])
                         results.append({"type": "tool_result", "tool_use_id": c["id"], "content": found, "is_error": bad})
                     messages.append({"role": "user", "content": results})
         except httpx.HTTPError as e:

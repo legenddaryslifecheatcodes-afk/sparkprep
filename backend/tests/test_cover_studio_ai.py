@@ -4,11 +4,13 @@ import asyncio
 import base64
 import io
 import os
+import re
 import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+import numpy as np
 import pytest
 from PIL import Image
 
@@ -17,6 +19,7 @@ os.environ.update(DATA_DIR=os.environ.get("DATA_DIR") or tempfile.mkdtemp(prefix
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import server  # noqa: E402
+from ai_cover_engine import build_scene_prompt, trim_edges  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 FREE = "studio-free@example.com"
@@ -138,9 +141,38 @@ def test_art_is_wide_for_a_full_wrap_and_has_no_lettering(client, monkeypatch):
     assert r.status_code == 200, r.text
     d = r.json()
     assert calls["aspect"] == "3:2"
-    assert "Do not render any words" in calls["prompt"] and "front cover" in calls["prompt"]
+    assert "wide panorama" in calls["prompt"] and "A lighthouse in a storm." in calls["prompt"]
+    assert "three quarters of the way across" in calls["prompt"]        # the subject lands on the front cover
     assert (d["width_px"], d["height_px"]) == (1536, 1024)
     assert Image.open(io.BytesIO(base64.b64decode(d["image_b64"]))).size == (1536, 1024)
+
+
+def test_the_painter_only_hears_about_one_scene():
+    """Words like "front cover" and "spine" made it paint a picture OF a book, with black and white edges."""
+    said = build_scene_prompt("A wide illustration spanning the book cover: on the right half (front cover) a detective. "
+                              "The spine shows rain. No text or letters anywhere.", "Thriller", True, "bottom")
+    assert not re.search(r"cover|spine|book|text|letters", said, re.I)
+    assert "a detective" in said and "lower third is simple and calm" in said
+    assert "upper third is open" in build_scene_prompt("A dragon", None, False, "top")
+    assert build_scene_prompt("", None, True).count("striking") == 1
+
+
+def test_a_painted_border_is_cut_off_and_a_clean_picture_is_left_alone():
+    rng = np.random.default_rng(3)
+    art = rng.integers(40, 200, (300, 400, 3), dtype=np.uint8)
+
+    def jpg(a):
+        b = io.BytesIO()
+        Image.fromarray(a).save(b, "JPEG", quality=95)
+        return b.getvalue()
+    clean = jpg(art)
+    assert trim_edges(clean) is clean
+    framed = art.copy()
+    framed[:20] = 0
+    framed[-20:] = 0
+    framed[:, :24] = 0
+    w, h = Image.open(io.BytesIO(trim_edges(jpg(framed)))).size
+    assert 250 <= h <= 262 and 368 <= w <= 378
 
 
 def test_art_needs_25_cover_credits(client):

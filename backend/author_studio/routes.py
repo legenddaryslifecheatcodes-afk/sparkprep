@@ -21,7 +21,7 @@ from typing import List, Optional
 
 from bson import ObjectId
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 import site_insights
@@ -333,6 +333,17 @@ def build_router(*, db, get_current_user, stripe, data_dir: Path, is_admin) -> A
             )
         return out
 
+    async def _folders_only(b: dict, *, full: bool = False) -> dict:
+        """What a former member gets during the 30 days after their membership ends (owner, 2026-12-25): the book's
+        folders and files, nothing else. No goals, checklist, launch plan or business numbers. Their notes are their
+        own words, so those come along as one text file (`/notes.txt`)."""
+        out = {"id": str(b["_id"]), "title": b.get("title"), "genre": b.get("genre"), "files_only": True,
+               "notes_count": len(b.get("notes") or []), "updated_at": b.get("updated_at"), "created_at": b.get("created_at"),
+               "file_count": await db.studio_files.count_documents({"book_id": str(b["_id"])})}
+        if full:
+            out["files"] = await _files(b)
+        return out
+
     async def _save(b: dict, **fields):
         fields["updated_at"] = _now()
         await db.studio_books.update_one({"_id": b["_id"]}, {"$set": fields})
@@ -399,8 +410,10 @@ def build_router(*, db, get_current_user, stripe, data_dir: Path, is_admin) -> A
 
     @router.get("/books")
     async def list_books(user: dict = Depends(get_current_user)):
-        items = [await _summary(b, user) async for b in db.studio_books.find({"user_id": user["id"]}).sort("updated_at", -1)]
-        return {"books": items, "member": await _member(user)}
+        member = await _member(user)
+        items = [await _summary(b, user) if member else await _folders_only(b)
+                 async for b in db.studio_books.find({"user_id": user["id"]}).sort("updated_at", -1)]
+        return {"books": items, "member": member}
 
     @router.post("/books")
     async def create_book(payload: BookIn, user: dict = Depends(get_current_user)):
@@ -428,7 +441,19 @@ def build_router(*, db, get_current_user, stripe, data_dir: Path, is_admin) -> A
     @router.get("/books/{book_id}")
     async def get_book(book_id: str, user: dict = Depends(get_current_user)):
         b = await _book(book_id, user)
-        return {**await _summary(b, user, full=True), "member": await _member(user)}
+        if not await _member(user):
+            return {**await _folders_only(b, full=True), "member": False}
+        return {**await _summary(b, user, full=True), "member": True}
+
+    @router.get("/books/{book_id}/notes.txt")
+    async def notes_file(book_id: str, user: dict = Depends(get_current_user)):
+        """Every note in this book as one plain text file, so nobody loses their own words."""
+        b = await _book(book_id, user)
+        parts = [f"{n.get('title') or 'Untitled note'}\n{'-' * 40}\n{n.get('body') or ''}\n" for n in (b.get("notes") or [])]
+        if not parts:
+            raise HTTPException(404, "This book has no notes")
+        return PlainTextResponse(f"{b.get('title')}: my notes\n\n" + "\n\n".join(parts), headers={
+            "Content-Disposition": "attachment; filename=\"my-notes.txt\""})
 
     @router.patch("/books/{book_id}")
     async def update_book(book_id: str, payload: BookPatch, user: dict = Depends(get_current_user)):
