@@ -377,10 +377,15 @@ async def _sync_stale_compliance(deps: Deps, project: dict, diagnosis: dict) -> 
     await deps.save_fields(fields, [])
 
 
+# The file was put back exactly as it came in, so every problem found is still there. These belong on the owner's
+# list as much as a leftover does (before 2026-12-26 they were missing from it: a repair that failed its own
+# checks left "remaining" empty, and nobody ever heard about it).
+_UNDONE = {"rolled_back", "no_progress", "repair_failed", "error"}
+
 REPAIR_LOG_MAX_ENTRIES = 200  # generous ceiling; a real project runs Repair Bay a handful of times, not hundreds
 
 
-async def _append_repair_log(deps: Deps, diagnosis: dict, pipeline: dict) -> None:
+async def _append_repair_log(deps: Deps, diagnosis: dict, pipeline: dict, undone_because: Optional[str] = None) -> None:
     """Keeps a running, plain-language history of what Repair Bay actually found
     and fixed on this project over its whole lifetime -- the raw material for the
     "found & fixed" report bundled with every export (see report_export.py). Without
@@ -410,10 +415,13 @@ async def _append_repair_log(deps: Deps, diagnosis: dict, pipeline: dict) -> Non
     if len(log) > REPAIR_LOG_MAX_ENTRIES:
         log = log[-REPAIR_LOG_MAX_ENTRIES:]
     await deps.save_fields({"repair_log": log}, [])
-    if entry["remaining"] and deps.on_unsolved:
+    undone = pipeline["status"] in _UNDONE
+    still_open = [f["id"] for f in entry["found"]] if undone else entry["remaining"]
+    if still_open and deps.on_unsolved:
         by_id = {f["id"]: f for f in entry["found"]}
         try:
-            await deps.on_unsolved([by_id.get(r, {"id": r, "label": r, "message": ""}) for r in entry["remaining"]])
+            await deps.on_unsolved([by_id.get(r, {"id": r, "label": r, "message": ""}) for r in still_open],
+                                   undone_because=undone_because)
         except Exception as e:                      # recording a case must never break a repair run
             if deps.log:
                 await deps.log("unsolved_case_record", e, {"slot": deps.slot})
@@ -540,7 +548,7 @@ async def _run(deps: Deps, sink) -> dict:
         "seconds": round(budget.elapsed(), 1),
         "timings": timings,
     }
-    await _append_repair_log(deps, diagnosis, pipeline)
+    await _append_repair_log(deps, diagnosis, pipeline, _why_undone(status, repair_out, verification, supervision, message))
     payload = {
         "slot": deps.slot, "file_metadata": metadata, "compliance": compliance,
         "ghostscript_fix": (repair_out or {}).get("ghostscript_fix") if status in ("confirmed", "partial") else None,
@@ -549,6 +557,20 @@ async def _run(deps: Deps, sink) -> dict:
     }
     trail.emit("result", 0, message, **payload)
     return {**payload, "audit_trail": trail.events}
+
+
+def _why_undone(status: str, repair_out, verification, supervision, message: str) -> Optional[str]:
+    """What stopped a repair that was put back, for whoever fixes SparkPrep (never shown to the customer)."""
+    if status not in _UNDONE:
+        return None
+    if status == "repair_failed":
+        return str((repair_out or {}).get("error") or message)[:500]
+    final = (verification or {}).get("scanner1_final") or {}
+    failed = [f"{c.get('label')}: {c.get('evidence')}" for part in (verification, supervision)
+              for c in (part or {}).get("criteria", []) if not c.get("passed")]
+    if final and not final.get("passed"):
+        failed.append(f"final check: {final.get('reason')}")
+    return "; ".join(dict.fromkeys(failed))[:500] or (verification or {}).get("reason") or message
 
 
 def _stage_timings(trail: Trail, diagnosis: dict, verification, budget: Budget) -> dict:

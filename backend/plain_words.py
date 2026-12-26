@@ -295,9 +295,13 @@ def explain_case(case: dict) -> dict:
     when = "when the author tried to download the finished book" if case.get("source") == "export" else "while SparkPrep was fixing it"
     parts = [_PARTS[s] for s in case.get("slots") or [] if s in _PARTS]
     ours = any(p["who"] == US for p in problems)
+    undone = bool(case.get("undone_because"))
+    ours = ours or undone          # the repair was made and then taken back: ours to fix, whatever the problem was
     return {
         "headline": f"SparkPrep got stuck on {n} thing{'' if n == 1 else 's'} in {book}.",
-        "when": f"It happened {when}." + (f" The file was {' and '.join(parts[:3])}." if case.get("source") != "export" and parts else ""),
+        "when": f"It happened {when}." + (f" The file was {' and '.join(parts[:3])}." if case.get("source") != "export" and parts else "")
+                + (" SparkPrep tried a repair, but its own second check didn't pass it, so the author's file was put back the way it was."
+                   if undone else ""),
         "problems": problems,
         "whose": "sparkprep" if ours else "author",
         "badge": "SparkPrep needs to learn this" if ours else "Needs something from the author",

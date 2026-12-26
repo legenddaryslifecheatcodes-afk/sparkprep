@@ -81,7 +81,7 @@ def test_bw_export_of_heavy_black_pdf_passes_ink(tmp_path):
     _heavy_black_pdf(src)
 
     colour_out = tmp_path / "colour.pdf"
-    fp.build_interior_pdf_x1a(str(src), str(colour_out), 6.0, 9.0, 0.125, title="T")
+    fp.build_interior_pdf_x1a(str(src), str(colour_out), 6.0, 9.0, 0.125, title="T", ink_limit=None)
     assert fp.check_final_pdf_ink_coverage(str(colour_out), "ingramspark", "IngramSpark") is not None, \
         "test file should reproduce the rich-black problem on a colour export"
 

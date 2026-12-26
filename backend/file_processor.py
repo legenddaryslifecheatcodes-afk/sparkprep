@@ -443,19 +443,11 @@ def autofix_interior_safety_margins(input_path: str, output_path: str,
     }
 
 
-def check_final_pdf_ink_coverage(file_path: str, platform: str, platform_name: str,
-                                 max_pages: Optional[int] = None) -> Optional[dict]:
-    """Ink coverage of a FINAL (already CMYK) print PDF, measured on every page (up to max_pages) from its
-    real CMYK ink -- used by the SparkPrep Certified check. (check_total_ink_coverage looks at page 1 of a
-    PDF through an RGB preview, which is right for a source file but not for certifying a final one.)"""
-    import numpy as np
+def _pages_over_ink_limit(file_path: str, threshold: float, max_pages: Optional[int] = None) -> tuple:
+    """([page numbers with a real share of their dots over the limit], the most ink seen on them, in percent)."""
     import fitz
-    threshold = TAC_THRESHOLD_BY_PLATFORM.get(platform, TAC_THRESHOLD_DEFAULT)
     over_pages, worst = [], 0.0
-    try:
-        doc = fitz.open(file_path)
-    except Exception:
-        return None
+    doc = fitz.open(file_path)
     try:
         for i, page in enumerate(doc):
             if max_pages is not None and i >= max_pages:
@@ -469,6 +461,19 @@ def check_final_pdf_ink_coverage(file_path: str, platform: str, platform_name: s
                 worst = max(worst, int(totals.max()) / 255.0 * 100.0)
     finally:
         doc.close()
+    return over_pages, worst
+
+
+def check_final_pdf_ink_coverage(file_path: str, platform: str, platform_name: str,
+                                 max_pages: Optional[int] = None) -> Optional[dict]:
+    """Ink coverage of a FINAL (already CMYK) print PDF, measured on every page (up to max_pages) from its
+    real CMYK ink -- used by the SparkPrep Certified check. (check_total_ink_coverage looks at page 1 of a
+    PDF through an RGB preview, which is right for a source file but not for certifying a final one.)"""
+    threshold = TAC_THRESHOLD_BY_PLATFORM.get(platform, TAC_THRESHOLD_DEFAULT)
+    try:
+        over_pages, worst = _pages_over_ink_limit(file_path, threshold, max_pages)
+    except Exception:
+        return None
     if not over_pages:
         return None
     from pdfx_validator import _finding
@@ -932,6 +937,28 @@ def _print_ready_interior_source(source_pdf_path: str, grayscale: bool = False) 
     return str(cached), {"converted": True, "reasons": reasons, "cached": False, "grayscale": grayscale}
 
 
+def _within_ink_limit(pdf_path: str, limit: float) -> tuple:
+    """(path_to_build_from, pages_that_were_over). A book that's already inside the limit is passed through untouched.
+    Never makes an export fail: on any trouble the file is used as it was, and the final check still reports the ink."""
+    try:
+        over = _pages_over_ink_limit(pdf_path, limit)[0]
+        if not over:
+            return pdf_path, []
+        src = Path(pdf_path)
+        stem = src.stem if "_printready" in src.stem else f"{src.stem}_printready"      # same clean-up as that copy
+        lowered = src.with_name(f"{stem}_ink{round(limit)}.pdf")
+        if not (lowered.exists() and lowered.stat().st_size > 0 and lowered.stat().st_mtime >= src.stat().st_mtime):
+            from ink_limit import limit_pdf_ink
+            tmp = lowered.with_name(lowered.name + ".part")
+            if not limit_pdf_ink(str(src), str(tmp), limit):
+                return pdf_path, []
+            os.replace(tmp, lowered)
+        return str(lowered), over
+    except Exception as e:
+        print(f"lowering the ink failed, exporting as it was: {e}")
+        return pdf_path, []
+
+
 def build_interior_pdf_x1a(
     source_pdf_path: str,
     output_pdf_path: str,
@@ -943,8 +970,12 @@ def build_interior_pdf_x1a(
     color_profile: str = DEFAULT_COLOR_PROFILE,
     producer_name: str = "SparkPrep",
     grayscale: bool = False,
+    ink_limit: Optional[float] = TAC_THRESHOLD_DEFAULT,
 ) -> dict:
     """Stream a multi-page manuscript PDF into a real PDF/X-1a:2001 output.
+
+    ink_limit: the printer's total-ink limit. A color book with pages over it has just those colors brought down
+    (see ink_limit.py). None leaves the ink alone.
 
     grayscale=True for black & white paper: the interior comes out as black ink only (see BLACK_AND_WHITE_PAPERS).
 
@@ -967,6 +998,10 @@ def build_interior_pdf_x1a(
 
     # Fonts / transparency / colour first (Ghostscript, only when needed), THEN the lossless bleed shift + boxes.
     build_source, print_conversion = _print_ready_interior_source(source_pdf_path, grayscale=grayscale)
+    if ink_limit:
+        build_source, ink_lowered = _within_ink_limit(build_source, ink_limit)
+        if ink_lowered:
+            print_conversion = {**print_conversion, "ink_lowered_on_pages": ink_lowered}
     shifted_path = source_pdf_path + ".bleedshift.pdf"
     _shift_interior_pages_for_asymmetric_bleed(build_source, shifted_path, trim_w, trim_h, bleed)
     try:
@@ -1392,6 +1427,17 @@ _SIZE_SUBJECT = {
 from print_specs import fmt_in  # inches the way distributors print them (half-up, 3 decimals)
 
 
+# Making a small picture bigger gets it past the printer, but it can't put back detail that was never there. Say so.
+ENLARGED_NOTE = ("SparkPrep made this picture bigger, so it now meets the 300 DPI rule. It started out small, so look at it up "
+                 "close before you print. If you have a bigger copy of the picture, use that one. It will look sharper.")
+
+
+def _was_small(file_metadata: dict, w_in: float, h_in: float) -> bool:
+    """True when SparkPrep enlarged this picture from under 200 DPI (the "will look pixelated" grade)."""
+    was = (file_metadata.get("upscale") or {}).get("from_px")
+    return bool(was) and compute_effective_dpi(was[0], was[1], w_in, h_in)["status"] == "fail"
+
+
 def run_compliance_checks(
     file_metadata: dict, target_w: float, target_h: float, bleed: float, platform: str = "kdp",
     file_path: str = None, slot: str = None, platform_name: str = None, max_pages: int = None,
@@ -1440,7 +1486,8 @@ def run_compliance_checks(
                 "pass": "Effective DPI is 300+ — perfect for print",
                 "warning": "DPI between 200-299 — may look soft when printed",
                 "fail": "DPI below 200 — will appear pixelated in print",
-            }[dpi_info["status"]],
+            }[dpi_info["status"]] if not (dpi_info["status"] == "pass" and _was_small(file_metadata, expected_w, expected_h))
+            else ENLARGED_NOTE,
             "auto_fix": dpi_info["status"] != "pass",
             "fix_action": "upscale_300dpi",
         })

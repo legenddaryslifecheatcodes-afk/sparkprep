@@ -32,7 +32,10 @@ def check_image(path: str, expect: dict) -> list:
             arr = None
             if mode == "CMYK":
                 small = img.copy()
-                small.thumbnail((1200, 1200))
+                # BOX = plain averaging: it can never read more ink than the file really has. The default way of
+                # shrinking overshoots next to sharp edges and read a legal 240% cover as 243-251%, which got good
+                # repairs of dark covers thrown away (2026-12-26). The main scanner already measures this way.
+                small.thumbnail((1200, 1200), resample=Image.Resampling.BOX)
                 arr = np.asarray(small, dtype=np.uint16)
     except Exception as e:  # noqa: BLE001
         return [_check("opens", "File opens", False, f"{type(e).__name__}: {e}")]
