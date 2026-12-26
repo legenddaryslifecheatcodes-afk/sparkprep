@@ -9,6 +9,7 @@ FOLDERS = [
     {"key": "manuscript", "label": "Manuscript drafts"},
     {"key": "covers", "label": "Covers and cover revisions"},
     {"key": "interior", "label": "Interior files"},
+    {"key": "ebook", "label": "Ebook files"},
     {"key": "research", "label": "Ideas, pictures and research"},
     {"key": "publishing", "label": "Publishing info"},
     {"key": "final", "label": "Final approved versions"},

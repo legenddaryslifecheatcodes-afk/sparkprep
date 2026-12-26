@@ -134,3 +134,20 @@ def test_free_audit_has_no_pdf(client):
     assert client.post(f"/api/audit/{aid}/claim-free-email", json={"email": "pdf@example.com"}).status_code == 200
     assert client.get(f"/api/audit/{aid}/report").status_code == 403
     assert client.get(f"/api/audit/{aid}").json()["claimed_email"] == "pdf@example.com"
+
+
+def test_practice_file_never_uses_up_a_free_audit(client, monkeypatch):
+    """The free audit is the whole cover plus 1 inside page, so trying our practice file must not cost them one."""
+    import hashlib
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (301, 451), "white").save(buf, "PNG")
+    monkeypatch.setattr(server, "PRACTICE_FILE_SHA256", hashlib.sha256(buf.getvalue()).hexdigest())
+    aid = client.post("/api/audit/start", json={"platform": "kdp", "trim_size": "6x9", "file_type": "interior"}).json()["audit_id"]
+    assert client.post(f"/api/audit/{aid}/upload", files={"file": ("practice.png", buf.getvalue(), "image/png")}).status_code == 200
+    who = {"email": "practice@example.com"}
+    assert client.post(f"/api/audit/{aid}/claim-free-email", json=who).status_code == 200
+    first, second, third = (uploaded_audit(client) for _ in range(3))
+    assert client.post(f"/api/audit/{first}/claim-free-email", json=who).status_code == 200
+    assert client.post(f"/api/audit/{second}/claim-free-email", json=who).status_code == 200
+    assert client.post(f"/api/audit/{third}/claim-free-email", json=who).status_code == 409

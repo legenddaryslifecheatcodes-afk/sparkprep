@@ -21,6 +21,7 @@ organization/verification-related error, that's what's being asked for.
 """
 import base64
 import os
+import re
 from typing import Optional
 
 OPENAI_IMAGE_MODEL = os.environ.get("OPENAI_IMAGE_MODEL", "gpt-image-1")
@@ -65,6 +66,68 @@ def build_cover_prompt(user_prompt: str, title: Optional[str], genre: Optional[s
         "High resolution, sharp focus, commercial book-cover quality lighting and composition."
     )
     return " ".join(parts)
+
+
+# The painter draws what it reads: "front cover", "spine" or "barcode" in the description gives a picture OF a book,
+# with black or white edges around it. So it only ever hears about one scene.
+_BOOK_WORDS = re.compile(r"\b(book[ -]?cover|front[ -]cover|back[ -]cover|(?:entire |whole |full )?cover|spine|barcode|typography|"
+                         r"lettering|title|blurb|panels?|full[ -]wrap)\b", re.I)
+_BRACKETS = re.compile(r"\s*\([^()]*\b(?:cover|spine)\b[^()]*\)", re.I)
+
+
+def build_scene_prompt(user_prompt: str, genre: Optional[str], wide: bool, calm: str = "") -> str:
+    """The free painter's instructions: one scene, edge to edge, with room for the words SparkPrep sets on top.
+    `calm` = "top" or "bottom": the part of the picture kept quiet for the title."""
+    text = _BRACKETS.sub("", (user_prompt or "").strip())
+    keep = []
+    for sentence in re.split(r"(?<=[.!?;])\s+", text):
+        if re.search(r"\bno (words|text|letters|lettering|title)", sentence, re.I):
+            continue
+        keep.append(re.sub(r"\s{2,}", " ", _BOOK_WORDS.sub("scene", sentence)))
+    scene = " ".join(keep).strip() or "A striking, atmospheric scene"
+    scene = scene[0].upper() + scene[1:] + ("" if scene[-1] in ".!?" else ".")
+    parts = [f"{'One continuous wide panorama' if wide else 'One tall picture'}, a single scene filling the whole frame from edge to edge. {scene}"]
+    if genre:
+        parts.append(f"The mood of a {genre} story.")
+    if wide:
+        parts.append("The main subject stands three quarters of the way across, on the right side. The left side is quiet scenery that "
+                     "carries on without a break.")
+    if calm == "top":
+        parts.append("The upper third is open, calm space such as sky, mist or shadow; the subject sits below it.")
+    elif calm == "bottom":
+        parts.append("The subject sits in the upper two thirds; the lower third is simple and calm, such as ground, water, mist or shadow.")
+    parts.append("Shop signs, windows and papers are blank. Rich detail, dramatic lighting, sharp focus, award-winning illustration.")
+    return " ".join(parts)
+
+
+def trim_edges(image_bytes: bytes) -> bytes:
+    """Cuts off a plain black or white border if the painter added one. Leaves every other picture alone."""
+    import io
+    import numpy as np
+    from PIL import Image
+    with Image.open(io.BytesIO(image_bytes)) as im:
+        im = im.convert("RGB")
+        a = np.asarray(im, dtype=np.float32)
+    h, w = a.shape[:2]
+
+    def depth(lines, limit):
+        n = 0
+        for line in lines:
+            if n >= limit or line.std(axis=0).max() > 7 or not (line.mean() < 14 or line.mean() > 241):
+                break
+            n += 1
+        return n
+    top = depth((a[i] for i in range(h)), h // 6)
+    bottom = depth((a[h - 1 - i] for i in range(h)), h // 6)
+    left = depth((a[:, i] for i in range(w)), w // 6)
+    right = depth((a[:, w - 1 - i] for i in range(w)), w // 6)
+    if max(top, bottom, left, right) < 6:
+        return image_bytes
+    pad = 3
+    box = (left + pad if left else 0, top + pad if top else 0, w - (right + pad if right else 0), h - (bottom + pad if bottom else 0))
+    out = io.BytesIO()
+    im.crop(box).save(out, "JPEG", quality=95, subsampling=0)
+    return out.getvalue()
 
 
 def _handle_error_response(resp) -> None:

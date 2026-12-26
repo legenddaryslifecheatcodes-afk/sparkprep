@@ -27,6 +27,7 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, Request
 
+import plain_words
 import traffic
 
 SITE_NAME = "Legenddary SparkPrep"
@@ -78,6 +79,7 @@ FRIENDLY_API = [
     (r"^/api/projects/[^/]+/(upload|template-upload|slot-upload)", "Book upload"), (r"^/api/projects", "Book editor"),
     (r"^/api/interior", "Interior Studio"), (r"^/api/studio/books/[^/]+/files", "Author Studio upload"),
     (r"^/api/studio", "Author Studio"), (r"^/api/specs", "Printer specs"), (r"^/api/leads", "Email sign-up"),
+    (r"^/api/ebook", "Free ebook check"), (r"^/api/assistant", "Assistant"),
 ]
 
 # Answers that are normal and not trouble (e.g. "not logged in" when the site just checks who you are).
@@ -87,7 +89,7 @@ NOT_TROUBLE = [
     ("GET", r"^/api/free-audit/status$", {401, 404}),
     ("GET", r"^/api/payments/status/", {404}),
 ]
-SKIP_PATHS = re.compile(r"^/api/(pv|trouble|health|admin/)")
+SKIP_PATHS = re.compile(r"^/api/(pv|trouble|health|admin/|helper/)")
 
 _STEP_RES = [(k, m, re.compile(p)) for k, m, p in STEPS]
 _FRIENDLY_RES = [(re.compile(p), n) for p, n in FRIENDLY_API]
@@ -333,6 +335,9 @@ def build(*, db, require_admin, client_ip, paid_counter=None, admin_email=None):
 
     @router.get("/admin/insights")
     async def insights(days: int = 7, _: dict = Depends(require_admin)):
+        return await read(days)
+
+    async def read(days: int):
         days = max(1, min(int(days), MAX_DAYS))
         now = _now()
         day_list = [traffic._today(now - timedelta(days=i)) for i in range(days - 1, -1, -1)]
@@ -377,6 +382,7 @@ def build(*, db, require_admin, client_ip, paid_counter=None, admin_email=None):
                 paid = 0
         return summarize(views, steps, troubles, paid=paid, now=now, day_list=day_list, failures=failures)
 
+    record.read = read          # the helper's door (helper_access.py) reads the same numbers
     return router, record
 
 
@@ -513,12 +519,19 @@ def summarize(views, steps, troubles, *, paid=0, now=None, day_list=None, failur
         key = (t.get("where", ""), t.get("status", 0), t.get("message", ""))
         g = groups.setdefault(key, {"where": key[0], "status": key[1], "message": key[2], "count": 0,
                                     "visitors": set(), "last": "", "pages": Counter(), "kinds": set(),
-                                    "request_ids": [], "uploads": []})
+                                    "request_ids": [], "uploads": [], "events": set(), "people": set(),
+                                    "devices": set(), "countries": set()})
         g["count"] += 1
         g["visitors"].add((t["day"], t["visitor"]))
         g["last"] = max(g["last"], t.get("at", ""))
         g["pages"][_page_name(t.get("path", "")) if t.get("kind") != "api" else (t.get("page") or "")] += 1
         g["kinds"].add(doc_kind(t))
+        g["events"].add(t.get("kind") or "api")
+        if doc_kind(t) == "real_user":
+            g["people"].add((t["day"], t["visitor"]))
+        for key_, val in (("devices", t.get("device")), ("countries", t.get("country"))):
+            if val:
+                g[key_].add(val)
         if t.get("request_id") and t["request_id"] not in g["request_ids"]:
             g["request_ids"].append(t["request_id"])
         if t.get("upload") and t["upload"] not in g["uploads"] and len(g["uploads"]) < 5:
@@ -527,17 +540,26 @@ def summarize(views, steps, troubles, *, paid=0, now=None, day_list=None, failur
     for g in groups.values():
         matched = [failure for rid in g["request_ids"] for failure in failures_by_rid.get(rid, [])]
         matched.sort(key=lambda f: f["timestamp"], reverse=True)
-        trouble.append({**g, "visitors": len(g["visitors"]), "kinds": sorted(g["kinds"]),
+        plain = plain_words.explain_trouble(g["where"], int(g["status"] or 0), g["message"], g["events"])
+        trouble.append({**g, "visitors": len(g["visitors"]), "kinds": sorted(g["kinds"]), "plain": plain,
+                        "people": len(g["people"]), "only_owner": not g["people"], "events": sorted(g["events"]),
+                        "devices": sorted(g["devices"]), "countries": sorted(g["countries"]),
                         "request_ids": g["request_ids"][-5:], "uploads": g["uploads"],
                         "failures": matched[:5], "failure_count": len(matched),
                         "pages": [p for p, _ in g["pages"].most_common(3) if p]})
     trouble.sort(key=lambda g: g["last"], reverse=True)     # newest first ...
-    trouble.sort(key=lambda g: g["visitors"], reverse=True)  # ... within "hurt the most people" first (stable sort)
+    trouble.sort(key=lambda g: g["visitors"], reverse=True)  # ... within "hurt the most people" first (stable sort) ...
+    rank = {plain_words.SITE: 0, plain_words.LOOK: 1, plain_words.NORMAL: 2}
+    trouble.sort(key=lambda g: rank[g["plain"]["whose"]])      # ... within "needs fixing" first
 
     trouble_rids = {str(t.get("request_id") or "") for t in troubles if t.get("request_id")}
     background = [failure for rid, entries in failures_by_rid.items() if rid not in trouble_rids
                   for failure in entries]
     background.sort(key=lambda f: f["timestamp"], reverse=True)
+    background = [{**f, "plain": plain_words.explain_failure(f.get("stage", ""), f.get("error_type", ""), f.get("message", ""))}
+                  for f in background]
+    # What the owner needs first: how many of these are SparkPrep's to fix (times it happened, not kinds of trouble).
+    by_whose = {k: sum(g["count"] for g in trouble if g["plain"]["whose"] == k) for k in rank}
 
     five = (now - timedelta(minutes=5)).isoformat()
     day_ago = (now - timedelta(hours=24)).isoformat()
@@ -571,7 +593,10 @@ def summarize(views, steps, troubles, *, paid=0, now=None, day_list=None, failur
                          f"\"{biggest['label']}\": {biggest['lost']} of {biggest['lost'] + biggest['count']} didn't go on.")
     hurt = sum(1 for jr in real_j if jr["trouble"])
     if hurt:
-        headlines.append(f"{hurt} visitor{'s' if hurt != 1 else ''} hit trouble (an error or a blocked step). See the trouble list.")
+        fix = by_whose[plain_words.SITE]
+        headlines.append(f"{hurt} visitor{'s' if hurt != 1 else ''} hit trouble. "
+                         + (f"{fix} of the {len(troubles)} problems need fixing on our side." if fix
+                            else "None of it was SparkPrep breaking.") + " See the trouble list.")
     best_src = next((r for r in by_source if r["took_step"]), None)
     if best_src:
         headlines.append(f"Best source for people who take a step: {best_src['name']} "
@@ -586,7 +611,10 @@ def summarize(views, steps, troubles, *, paid=0, now=None, day_list=None, failur
         "totals": {"visitors": total, "live_now": len(live),
                    "last_24h": sum(1 for jr in real_j if jr["events"] and jr["events"][-1]["at"] >= day_ago),
                    "took_a_step": sum(1 for jr in real_j if jr["steps"] & FURTHER_STEPS),
-                   "hit_trouble": hurt, "trouble_events": len(troubles), "paid": reached["paid"]},
+                   "hit_trouble": hurt, "trouble_events": len(troubles),
+                   "needs_fixing": by_whose[plain_words.SITE], "worth_a_look": by_whose[plain_words.LOOK],
+                   "nothing_broken": by_whose[plain_words.NORMAL],
+                   "trouble_by_owner": sum(1 for t in troubles if doc_kind(t) != "real_user"), "paid": reached["paid"]},
         "by_kind": by_kind,
         "headlines": headlines,
         "funnel": funnel,

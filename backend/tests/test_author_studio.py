@@ -114,9 +114,19 @@ def test_former_members_can_still_download_but_not_change(client, member):
     b = client.post("/api/studio/books", json={"title": "Kept"}).json()
     f = client.post(f"/api/studio/books/{b['id']}/files", data={"folder": "final"},
                     files={"file": ("final.pdf", io.BytesIO(b"%PDF final"))}).json()
+    client.post(f"/api/studio/books/{b['id']}/notes", json={"title": "Idea", "body": "A twist"})
     server.db.book_subscriptions._docs.clear()
     assert client.get(f"/api/studio/files/{f['id']}/download").content == b"%PDF final"
-    assert client.get(f"/api/studio/books/{b['id']}").status_code == 200
+    # their folders and nothing else: no goals, checklist, launch plan or money pages
+    only = client.get(f"/api/studio/books/{b['id']}").json()
+    assert only["files_only"] is True and only["member"] is False and only["files"][0]["name"] == "final.pdf"
+    for perk in ("checklist", "readiness", "launch_tasks", "ledger", "totals", "word_goal", "words_total", "notes"):
+        assert perk not in only, perk
+    listed = client.get("/api/studio/books").json()
+    assert listed["member"] is False and listed["books"][0]["files_only"] is True and "readiness" not in listed["books"][0]
+    # their own notes come along as one text file
+    notes = client.get(f"/api/studio/books/{b['id']}/notes.txt")
+    assert notes.status_code == 200 and "Idea" in notes.text and "A twist" in notes.text
     assert client.patch(f"/api/studio/books/{b['id']}", json={"title": "Changed"}).status_code == 403
 
 

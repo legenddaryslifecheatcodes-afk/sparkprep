@@ -32,7 +32,7 @@ def safe_origin(origin: str) -> str:
 
 def _stripe_ready(stripe):
     if not stripe.api_key or stripe.api_key in ("sk_test_not_configured", ""):
-        raise HTTPException(503, "Payments not configured yet.")
+        raise HTTPException(503, "Payments aren't available right now. Please try again later or email support@legenddary.com.")
 
 
 # ------------------------------------------------------------------ audit credit

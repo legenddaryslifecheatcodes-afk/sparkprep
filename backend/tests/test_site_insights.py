@@ -138,7 +138,9 @@ def test_summary_lists_background_failures_without_trouble():
     assert out["background_failure_count"] == 1
     assert out["background_failures"] == [{
         "timestamp": f"{day}T10:04:00+00:00", "stage": "export_job", "error_type": "RuntimeError",
-        "message": "export failed for [email]", "request_id": "req-export123456"}]
+        "message": "export failed for [email]", "request_id": "req-export123456",
+        "plain": {"title": "Making a finished book file failed",
+                  "what": "It stopped with an error. The exact words are in the details."}}]
     assert "secret traceback" not in str(out) and "private" not in str(out)
 
 

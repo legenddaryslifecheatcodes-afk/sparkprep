@@ -67,7 +67,7 @@ from beta_engine import (
     generate_pass_code, new_pass_doc, new_feedback_doc, DEFAULT_CHECKLIST_FEATURES,
 )
 from series_engine import check_series_consistency
-from ai_cover_engine import build_cover_prompt, generate_cover_image, AICoverError
+from ai_cover_engine import build_cover_prompt, build_scene_prompt, generate_cover_image, trim_edges, AICoverError
 from image_upscale_engine import upscale_to_size_with_info, upscale_file_for_print
 from independent_check import run_independent_check
 import autofix_agents
@@ -76,6 +76,9 @@ import author_studio
 import open_house
 import ebook_check
 import ai_key
+import free_ai
+import helper_access
+import plain_words
 import assistant
 import traffic
 import site_insights
@@ -2373,7 +2376,7 @@ async def final_review(project_id: str, user: dict = Depends(get_current_user)):
 
 
 # ---- Export ----
-SUPPORT_EMAIL = "legenddaryslifecheatcodes@gmail.com"
+SUPPORT_EMAIL = "support@legenddary.com"
 # The server's disk is 1 GB and a book's exports run 10-40 MB each; with unlimited exports per book, keeping
 # every one would fill it. Downloads are opened the moment an export finishes and nothing lists old ones.
 KEEP_EXPORTS_PER_PROJECT = 3
@@ -3341,7 +3344,7 @@ async def interior_check_checkout(project_id: str, payload: InteriorCheckCheckou
     tier = billing_user.get("tier", "free")
     price_cents = ADVANCED_INTERIOR_PRICE_CENTS.get(tier, ADVANCED_INTERIOR_PRICE_CENTS["free"])
     if not stripe.api_key or stripe.api_key in ("sk_test_not_configured", ""):
-        raise HTTPException(503, "Payments not configured — Stripe key missing")
+        raise HTTPException(503, f"Payments aren't available right now. Please try again later or email {SUPPORT_EMAIL}.")
     origin = payload.origin_url.rstrip("/")
     try:
         session = stripe.checkout.Session.create(
@@ -3652,7 +3655,7 @@ async def create_checkout(payload: CheckoutIn, user: dict = Depends(get_current_
     if not stripe.api_key or stripe.api_key in ("sk_test_not_configured", ""):
         raise HTTPException(
             status_code=503,
-            detail="Payments not configured yet. Add a valid STRIPE_API_KEY to backend/.env to enable checkout.",
+            detail=f"Payments aren't available right now. Please try again later or email {SUPPORT_EMAIL}.",
         )
     try:
         session = stripe.checkout.Session.create(
@@ -4282,11 +4285,8 @@ async def manuscript_preview(file_id: str, request: Request):
 
 
 # ---- AI Blurb Writer ----
-# Uses the Anthropic API directly (Claude Sonnet), matching the "Claude
-# Sonnet" copy already shown in the frontend's Blurb dialog and Editor
-# tooltip. Requires ANTHROPIC_API_KEY in backend/.env -- returns 503 with
-# a clear setup message rather than a generic failure if it's missing,
-# same pattern as the Stripe checkout routes above.
+# Runs on the free AI first (free_ai.py); a saved Anthropic key is only the backup. Customers never read about
+# keys or settings: see _ai_unavailable.
 import json as _json
 
 ANTHROPIC_API_KEY = ai_key.load(DATA_DIR)   # saved by the owner on /admin/ai-key, or from the server settings
@@ -4301,8 +4301,6 @@ async def generate_blurb(payload: BlurbIn, user: dict = Depends(get_current_user
     billing_user = await get_billing_user(user)
     if billing_user.get("tier", "free") == "free":
         raise HTTPException(402, _paid_msg("AI Blurb Writer requires the Author plan or higher.", "AI Blurb Writer"))
-    if not ANTHROPIC_API_KEY:
-        raise HTTPException(503, "AI Blurb Writer isn't configured yet — add ANTHROPIC_API_KEY to backend/.env")
 
     brief = [f"Title: {payload.title}"]
     if payload.genre:
@@ -4325,42 +4323,7 @@ async def generate_blurb(payload: BlurbIn, user: dict = Depends(get_current_user
         '{"tagline": "...", "variations": [{"tone": "...", "copy": "..."}, {"tone": "...", "copy": "..."}, {"tone": "...", "copy": "..."}]}'
     )
 
-    try:
-        import httpx
-        async with httpx.AsyncClient(timeout=45.0) as client:
-            resp = await client.post(
-                "https://api.anthropic.com/v1/messages",
-                headers={
-                    "x-api-key": ANTHROPIC_API_KEY,
-                    "anthropic-version": "2023-06-01",
-                    "content-type": "application/json",
-                },
-                json={
-                    "model": ANTHROPIC_BLURB_MODEL,
-                    "max_tokens": 1024,
-                    "messages": [{"role": "user", "content": prompt}],
-                },
-            )
-        if resp.status_code != 200:
-            logger.warning("Anthropic blurb request failed: %s %s", resp.status_code, resp.text[:500])
-            raise HTTPException(502, "AI Blurb Writer's model provider returned an error. Try again shortly.")
-        data = resp.json()
-        raw_text = "".join(block.get("text", "") for block in data.get("content", []) if block.get("type") == "text").strip()
-        # Models sometimes wrap JSON in ```json fences despite instructions -- strip them defensively.
-        if raw_text.startswith("```"):
-            raw_text = raw_text.strip("`")
-            if raw_text.lower().startswith("json"):
-                raw_text = raw_text[4:]
-        parsed = _json.loads(raw_text)
-    except HTTPException:
-        raise
-    except (_json.JSONDecodeError, KeyError, ValueError) as e:
-        logger.warning("Could not parse AI blurb response: %s", e)
-        raise HTTPException(502, "AI Blurb Writer produced an unexpected response. Try again.")
-    except Exception as e:
-        logger.warning("AI blurb request errored: %s", e)
-        raise HTTPException(502, "Couldn't reach the AI Blurb Writer's model provider. Try again shortly.")
-
+    parsed = await _ai_json(prompt, max_tokens=1500, who="the AI blurb writer")
     return {
         "tagline": parsed.get("tagline", ""),
         "variations": parsed.get("variations", []),
@@ -5050,7 +5013,7 @@ async def decline_suggested_fix(project_id: str, fix_id: str, user: dict = Depen
     return {"declined": True}
 
 
-# ---- AI Cover Generation (Author plan+, requires OPENAI_API_KEY) ----
+# ---- AI Cover Generation (Author plan+) ----
 class AICoverIn(BaseModel):
     prompt: str
     genre: Optional[str] = None
@@ -5071,14 +5034,10 @@ async def ai_generate_cover(project_id: str, payload: AICoverIn, user: dict = De
     billing_user = await get_billing_user(user)
     if billing_user.get("tier", "free") == "free" and p.get("promo_access") != "full_access":
         raise HTTPException(402, _paid_msg("AI Cover Generation requires the Author plan or higher.", "AI Cover Generation"))
-    if not OPENAI_API_KEY:
-        raise HTTPException(503, "AI Cover Generation isn't configured yet — add OPENAI_API_KEY to backend/.env")
 
     prompt = build_cover_prompt(payload.prompt, p.get("name"), payload.genre, payload.slot == "full_wrap")
-    try:
-        image_bytes = await generate_cover_image(prompt, OPENAI_API_KEY)
-    except AICoverError as e:
-        raise HTTPException(e.status_code, str(e))
+    wrap_w, wrap_h = _target_pixels_for_slot(p, "full_wrap")
+    image_bytes = await _paint_cover(prompt, wrap_w / 300, wrap_h / 300, "3:4")
 
     # The generator returns a fixed shape (e.g. 1792x1024); a real wrap is whatever this book's trim, spine and
     # binding make it. It's artwork with no text, so fill the exact wrap by centered crop -- never stretch it.
@@ -5123,6 +5082,7 @@ class CoverArtIn(BaseModel):
     genre: Optional[str] = None
     width_in: float = 12.7
     height_in: float = 9.25
+    calm: Optional[str] = None            # "top" or "bottom": the quiet part of the picture, where the title goes
 
 
 async def _require_ai_access(user: dict, feature: str, chars: int = 0) -> dict:
@@ -5201,24 +5161,67 @@ async def _claude_json(prompt: str, max_tokens: int = 1200, who: str = "the AI d
         logger.warning("Claude request failed: %s %s", resp.status_code, resp.text[:500])
         raise HTTPException(502, f"{who[0].upper() + who[1:]}'s model provider returned an error. Try again shortly.")
     raw = "".join(b.get("text", "") for b in resp.json().get("content", []) if b.get("type") == "text").strip()
-    if raw.startswith("```"):
-        raw = raw.strip("`")
-        if raw.lower().startswith("json"):
-            raw = raw[4:]
+    return _answer_as_json(raw, who)
+
+
+def _answer_as_json(raw: str, who: str) -> dict:
+    """The JSON object in an AI's answer, even when it wraps it in ``` marks or adds a sentence around it."""
+    start, end = raw.find("{"), raw.rfind("}")
     try:
-        parsed = _json.loads(raw)
+        parsed = _json.loads(raw[start:end + 1]) if start >= 0 else None
     except (_json.JSONDecodeError, ValueError):
-        raise HTTPException(502, f"{who[0].upper() + who[1:]} gave an unexpected answer. Try again.")
+        parsed = None
     if not isinstance(parsed, dict):
         raise HTTPException(502, f"{who[0].upper() + who[1:]} gave an unexpected answer. Try again.")
     return parsed
 
 
+def _ai_unavailable(problem=None) -> HTTPException:
+    """What a customer reads when no AI can do the job. No credits are taken when this is raised."""
+    if getattr(problem, "refused", False):
+        return HTTPException(422, "The AI couldn't paint that description. Try saying it with different words. No credits were used.")
+    if getattr(problem, "used_up", False):
+        return HTTPException(503, f"The AI has done all it can for today. It starts again at {free_ai.starts_again()}. No credits were used.")
+    return HTTPException(503, "The AI is busy right now. Please try again in a minute. No credits were used.")
+
+
+async def _ai_json(prompt: str, max_tokens: int = 1200, who: str = "the AI designer") -> dict:
+    """The free AI first (free_ai.py). A saved AI key is only the backup."""
+    problem = None
+    if free_ai.on():
+        for _ in range(2):                                   # now and then an answer isn't clean: ask once more
+            try:
+                raw = await free_ai.chat(db, [{"role": "user", "content": prompt}], max_tokens=max(max_tokens, 3000))
+                return _answer_as_json(raw, who)
+            except free_ai.FreeAIError as e:
+                problem = e
+                break
+            except HTTPException:
+                continue
+    if ANTHROPIC_API_KEY:
+        return await _claude_json(prompt, **({"max_tokens": max_tokens, "who": who} if who != "the AI designer" else {}))
+    raise _ai_unavailable(problem)
+
+
+async def _paint_cover(prompt: str, width_in: float, height_in: float, aspect: str) -> bytes:
+    """Cover art from the free AI painter first; a saved OpenAI key is only the backup."""
+    problem = None
+    if free_ai.on():
+        try:
+            return await free_ai.paint(db, prompt, width_in, height_in)
+        except free_ai.FreeAIError as e:
+            problem = e
+    if OPENAI_API_KEY and not getattr(problem, "refused", False):
+        try:
+            return await generate_cover_image(prompt, OPENAI_API_KEY, aspect_ratio=aspect)
+        except AICoverError as e:
+            logger.warning("backup cover painter failed: %s", e)
+    raise _ai_unavailable(problem)
+
+
 @api_router.post("/ai/cover-plan")
 async def ai_cover_plan(payload: CoverPlanIn, user: dict = Depends(get_current_user)):
     gate = await _require_ai_access(user, "AI Cover Designer")
-    if not ANTHROPIC_API_KEY:
-        raise HTTPException(503, "The AI Cover Designer isn't configured yet — add ANTHROPIC_API_KEY to backend/.env")
     if not payload.title.strip():
         raise HTTPException(400, "Type your book's title first.")
     layouts = [k for k in payload.layouts if _STUDIO_KEY.match(k)][:40]
@@ -5229,8 +5232,7 @@ async def ai_cover_plan(payload: CoverPlanIn, user: dict = Depends(get_current_u
     brief = [f"Title: {payload.title.strip()[:200]}"]
     if payload.subtitle:
         brief.append(f"Subtitle: {payload.subtitle.strip()[:200]}")
-    if payload.author:
-        brief.append(f"Author: {payload.author.strip()[:120]}")
+    # The author's name is left out on purpose: the AI kept turning the author into a character in the story.
     if payload.genre:
         brief.append(f"Genre: {payload.genre.strip()[:80]}")
     if payload.about:
@@ -5243,7 +5245,9 @@ async def ai_cover_plan(payload: CoverPlanIn, user: dict = Depends(get_current_u
         "diagonal = diagonal colour slice; bigtype = huge stacked capitals; band = colour band across the middle; "
         "emblem = circle emblem above the title; glow = soft light behind the title; stripe = vertical side stripe; "
         "bottom = title at the bottom; script = large script title; stack = title top-left with an author bar; "
-        "bubbles = playful circles (children's); window = picture window above the title.\n"
+        "bubbles = playful circles (children's); window = picture window above the title; arttop = big title at the top "
+        "over open sky or shadow, with the subject standing below it; artlow = big title at the bottom, with the subject "
+        "in the upper part of the picture (faces, places, landscapes).\n"
         f"Pick ONE colour-and-font style from: {', '.join(styles)}.\n"
         "Styles: noir = black/red condensed type (thriller); ember = dark orange, Cinzel (epic); royal = purple/gold "
         "decorative (fantasy); blush = pink script (romance); neon = dark with cyan/pink tech type (sci-fi); crimson = "
@@ -5252,15 +5256,19 @@ async def ai_cover_plan(payload: CoverPlanIn, user: dict = Depends(get_current_u
         "gold prestige; sunset = warm gradient bold sans (self-help); ice = pale blue clean sans; dust = western; "
         "plum = plum and pink elegant.\n\n"
         "Also write: a subtitle only if the book clearly needs one (else empty), a back-cover headline (under 12 words), "
-        "a back-cover description (90-140 words, hooky, no spoilers, written for this specific book), and an art "
-        "brief for an image generator: one wide illustration that spans the back cover, spine and front cover, with "
-        "the main subject on the right half (the front cover), calm space on the left half for the description, "
-        "described in concrete visual terms (subject, setting, lighting, palette, art style). The art must contain no "
-        "words or letters.\n\n"
+        "a back-cover description (70-110 words, hooky, no spoilers, written for this specific book), and an art "
+        "brief for a painter (50-90 words): ONE single scene, painted as one wide panorama. Say what the main subject is "
+        "and what it's doing, the setting, the light, the colours and the art style, in concrete visual words. One main "
+        "subject only, standing on the right side, with quiet scenery on the left.\n"
+        "Rules for the art brief: describe only the scene itself. Never mention a book, a cover, a spine, a title, "
+        "words, signs, borders or panels: the painter would paint them.\n"
+        "Rules for the words: the author's name is the person who wrote the book, never a character in it. Don't make "
+        "up names, places or facts the author didn't give: say \"a detective\", not an invented name. Plain, vivid "
+        "English a reader enjoys.\n\n"
         "Respond with ONLY a JSON object, no markdown fences, in exactly this shape:\n"
         '{"layout": "...", "style": "...", "subtitle": "...", "tagline": "...", "blurb": "...", "art_prompt": "..."}'
     )
-    plan = await _claude_json(prompt)
+    plan = await _ai_json(prompt)
     credits_left = await _charge_ai(gate)
     return {
         "credits_left": credits_left,
@@ -5276,24 +5284,20 @@ async def ai_cover_plan(payload: CoverPlanIn, user: dict = Depends(get_current_u
 @api_router.post("/ai/cover-art")
 async def ai_cover_art(payload: CoverArtIn, user: dict = Depends(get_current_user)):
     gate = await _require_ai_access(user, "AI Cover Art")
-    if not OPENAI_API_KEY:
-        raise HTTPException(503, "AI Cover Art isn't configured yet — add OPENAI_API_KEY to backend/.env")
     if not payload.prompt.strip():
         raise HTTPException(400, "Describe the picture you want first.")
     wide = payload.width_in > 0 and payload.height_in > 0 and payload.width_in / payload.height_in > 1.15
-    prompt = build_cover_prompt(payload.prompt[:1500], None, payload.genre, True)
-    if wide:
-        prompt += (" Wide composition that wraps around a printed book: the left half is the back cover, the right half "
-                   "is the front cover, and a narrow spine sits in the middle. Put the main subject in the right half.")
-    try:
-        image_bytes = await generate_cover_image(prompt, OPENAI_API_KEY, aspect_ratio="3:2" if wide else "2:3")
-    except AICoverError as e:
-        raise HTTPException(e.status_code, str(e))
+    prompt = build_scene_prompt(payload.prompt[:1500], payload.genre, wide, payload.calm or "")
+    image_bytes = await _paint_cover(prompt, payload.width_in, payload.height_in, "3:2" if wide else "2:3")
     from PIL import Image
-    with Image.open(io.BytesIO(image_bytes)) as art:
-        w, h = art.size
+    try:
+        image_bytes = await asyncio.to_thread(trim_edges, image_bytes)
+        with Image.open(io.BytesIO(image_bytes)) as art:
+            (w, h), mime = art.size, Image.MIME.get(art.format, "image/png")
+    except Exception:  # noqa: BLE001  a picture that won't open is a failed try, not something to charge for
+        raise _ai_unavailable()
     credits_left = await _charge_ai(gate)
-    return {"image_b64": base64.b64encode(image_bytes).decode("ascii"), "mime": "image/png", "width_px": w, "height_px": h,
+    return {"image_b64": base64.b64encode(image_bytes).decode("ascii"), "mime": mime, "width_px": w, "height_px": h,
             "credits_left": credits_left}
 
 
@@ -5330,8 +5334,6 @@ async def _spend_writing_allowance(user: dict, n: int) -> int:
 @api_router.post("/ai/writing-help")
 async def ai_writing_help(payload: WritingHelpIn, user: dict = Depends(get_current_user)):
     gate = await _require_ai_access(user, "AI Writing Help")
-    if not ANTHROPIC_API_KEY:
-        raise HTTPException(503, "AI Writing Help isn't configured yet — add ANTHROPIC_API_KEY to backend/.env")
     if payload.mode not in writing_help.MODES:
         raise HTTPException(400, "Pick spelling or wording.")
     paragraphs = writing_help.clean_paragraphs([p.model_dump() for p in payload.paragraphs])
@@ -5341,7 +5343,7 @@ async def ai_writing_help(payload: WritingHelpIn, user: dict = Depends(get_curre
     await _check_ai_cost(gate, ai_credits.writing_cost(n_chars))
     left = await _spend_writing_allowance(user, n_chars)
     prompt = writing_help.build_prompt(payload.mode, paragraphs, payload.genre, payload.title)
-    raw = await _claude_json(prompt, max_tokens=4000, who="the AI writing helper")
+    raw = await _ai_json(prompt, max_tokens=4000, who="the AI writing helper")
     suggestions = writing_help.clean_suggestions(raw, paragraphs)
     credits_left = await _charge_ai(gate, n_chars)
     return {
@@ -5921,8 +5923,13 @@ async def _ensure_audit_built(a: dict) -> dict:
     return {**a, **update}
 
 
+# The site's own practice PDF (public/samples/sparkprep-practice-file.pdf). Checking it never uses up a free audit.
+PRACTICE_FILE_SHA256 = "314c1aa7622f7ecfcc1ae152601bc7fd92c0be94a8f4f4f7514da36f81b7480c"
+
+
 @api_router.post("/audit/{audit_id}/upload")
 async def audit_upload(audit_id: str, request: Request, file: UploadFile = File(...)):
+    import hashlib
     ext = Path(file.filename or "").suffix.lower()
     _track_upload(request, file, ext=ext, audit_id=audit_id)
     a = await db.audits.find_one({"audit_id": audit_id})
@@ -5935,6 +5942,7 @@ async def audit_upload(audit_id: str, request: Request, file: UploadFile = File(
     file_id = f"audit_{audit_id}_{uuid.uuid4().hex[:6]}{ext}"
     file_path = UPLOAD_DIR / file_id
     size = 0
+    digest = hashlib.sha256()
     with open(file_path, "wb") as f:
         while chunk := await file.read(1024 * 1024):
             size += len(chunk)
@@ -5943,6 +5951,8 @@ async def audit_upload(audit_id: str, request: Request, file: UploadFile = File(
                 os.remove(file_path)
                 raise HTTPException(413, f"File exceeds {max_mb}MB limit for audit")
             f.write(chunk)
+            digest.update(chunk)
+    practice_file = digest.hexdigest() == PRACTICE_FILE_SHA256
 
     def _run_audit_checks():
         metadata = analyze_file(str(file_path))
@@ -5978,6 +5988,7 @@ async def audit_upload(audit_id: str, request: Request, file: UploadFile = File(
             "file_metadata": metadata,
             "full_findings": findings,
             "summary": summary,
+            "practice_file": practice_file,
         }},
     )
     return {"audit_id": audit_id, "summary": _audit_unpaid_summary(summary), "check_type": "basic"}
@@ -6129,7 +6140,7 @@ async def _start_audit_checkout(a: dict, level: str, *, origin: str, success_url
         if a.get("paid") and not _audit_can_upgrade(a):
             raise HTTPException(400, "This audit's file was deleted after its report was downloaded — start a new audit and choose Advanced to check every page.")
     if not stripe.api_key or stripe.api_key in ("sk_test_not_configured", ""):
-        raise HTTPException(503, "Payments not configured — Stripe key missing")
+        raise HTTPException(503, f"Payments aren't available right now. Please try again later or email {SUPPORT_EMAIL}.")
 
     upgrading = bool(a.get("paid"))
     price = book_pass.audit_level_price_cents(level, AUDIT_PRICE_CENTS)
@@ -6241,7 +6252,8 @@ async def audit_claim_free(audit_id: str, user: dict = Depends(get_current_user)
     if a.get("full_findings") is None:
         raise HTTPException(400, "Upload your file first, then claim your free audit.")
     now = datetime.now(timezone.utc).isoformat()
-    if not await _take_free_claim(user["id"], {"email": user.get("email"), "audit_id": audit_id, "claimed_at": now}):
+    if not a.get("practice_file") and not await _take_free_claim(
+            user["id"], {"email": user.get("email"), "audit_id": audit_id, "claimed_at": now}):
         raise HTTPException(409, "You've already used your free audits. Your next audit is the normal price.")
     await db.audits.update_one({"audit_id": audit_id}, {"$set": {
         "paid": True, "paid_at": now, "free_audit": True, "claimed_by": user["id"], "level": "standard"}})
@@ -6270,10 +6282,12 @@ async def audit_claim_free_email(audit_id: str, payload: FreeAuditEmailIn):
         raise HTTPException(400, "Upload your file first, then claim your free audit.")
     used_msg = "This email has already used its free audits. Your next audit is the normal price."
     # Free audits already used by this email, with or without an account, count toward the same limit.
-    if await db.free_audit_claims.count_documents({"email": email}) >= book_pass.config.FREE_AUDITS_PER_PERSON:
+    # Our own practice file never uses one up: they still get their whole cover and 1 inside page (owner, 2026-12-25).
+    practice = bool(a.get("practice_file"))
+    if not practice and await db.free_audit_claims.count_documents({"email": email}) >= book_pass.config.FREE_AUDITS_PER_PERSON:
         raise HTTPException(409, used_msg)
     now = datetime.now(timezone.utc).isoformat()
-    if not await _take_free_claim("email:" + email, {"email": email, "audit_id": audit_id, "claimed_at": now,
+    if not practice and not await _take_free_claim("email:" + email, {"email": email, "audit_id": audit_id, "claimed_at": now,
                                                      "source": "email"}):
         raise HTTPException(409, used_msg)
     await db.audits.update_one({"audit_id": audit_id}, {"$set": {
@@ -6647,12 +6661,24 @@ async def _record_unsolved_case(project_id: str, user_id: str, source: str, slot
 @api_router.get("/admin/unsolved-cases")
 async def admin_unsolved_cases(include_solved: bool = False, limit: int = 200, _: dict = Depends(require_admin)):
     """Every issue SparkPrep couldn't fix, newest first -- the to-do list for "no issue SparkPrep can't fix"."""
+    items = await _read_cases(include_solved, limit)
+    return {"cases": items, "count": len(items)}
+
+
+async def _read_cases(include_solved: bool = False, limit: int = 200) -> list:
+    """The cases, each with a plain-English version for the owner (plain_words.py)."""
     query = {} if include_solved else {"solved": False}
     items = []
     async for c in db.unsolved_cases.find(query).sort("last_seen", -1).limit(max(1, min(500, limit))):
         c.pop("_id", None)
-        items.append(c)
-    return {"cases": items, "count": len(items)}
+        items.append({**c, "plain": plain_words.explain_case(c)})
+    return items
+
+
+async def _solve_case(case_id: str, note: str = "") -> bool:
+    r = await db.unsolved_cases.update_one({"case_id": case_id}, {"$set": {
+        "solved": True, "solved_at": datetime.now(timezone.utc).isoformat(), "solved_note": note}})
+    return bool(r.matched_count)
 
 
 @api_router.get("/admin/scanner-disagreements")
@@ -6676,9 +6702,7 @@ async def admin_scanner_disagreements(limit: int = 200, _: dict = Depends(requir
 @api_router.post("/admin/unsolved-cases/{case_id}/solved")
 async def admin_mark_case_solved(case_id: str, _: dict = Depends(require_admin)):
     """Once SparkPrep can fix this kind of issue, mark it solved (the case stays as a record)."""
-    r = await db.unsolved_cases.update_one({"case_id": case_id}, {"$set": {"solved": True,
-                                           "solved_at": datetime.now(timezone.utc).isoformat()}})
-    if not r.matched_count:
+    if not await _solve_case(case_id):
         raise HTTPException(404, "Case not found")
     return {"ok": True}
 
@@ -6879,7 +6903,9 @@ async def _public_prices() -> dict:
     return out
 
 
-api_router.include_router(assistant.build_router(client_ip=_client_ip, get_prices=_public_prices, spine=spine_calc))
+api_router.include_router(assistant.build_router(client_ip=_client_ip, get_prices=_public_prices, spine=spine_calc, db=db))
+# The free AI helper collects its jobs here with a one-time ticket (free_ai.py).
+api_router.include_router(free_ai.build_router())
 
 
 def _use_ai_key(key: str):
@@ -6907,6 +6933,10 @@ async def _insights_paid_count(start_day: str) -> int:
 _insights_record = site_insights.install_routes(api_router, db=db, require_admin=require_admin,
                                                 client_ip=_client_ip, paid_counter=_insights_paid_count,
                                                 admin_email=lambda: ADMIN_EMAIL)
+# The helper's door: read the problem list and unsolved cases, mark a case solved. Nothing else (helper_access.py).
+api_router.include_router(helper_access.build_router(db=db, require_admin=require_admin, client_ip=_client_ip,
+                                                     read_insights=_insights_record.read, read_cases=_read_cases,
+                                                     solve_case=_solve_case))
 # ---- Database backups (owner's rule, 2026-09-29: no lockout or accident can ever cost SparkPrep its customers)
 # Every collection, exported to one gzip'd JSON file (Mongo-exact types via bson.json_util, so a restore brings
 # back real ObjectIds and dates). Nightly copies stay on the server (last BACKUP_KEEP); the admin page's
