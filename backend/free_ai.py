@@ -14,8 +14,7 @@ import logging
 import os
 import secrets
 import time
-from datetime import datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
+from datetime import datetime, timezone
 
 import httpx
 from fastapi import APIRouter, HTTPException
@@ -23,7 +22,8 @@ from fastapi import APIRouter, HTTPException
 log = logging.getLogger(__name__)
 
 HELPER_URL = os.environ.get("FREE_AI_URL", "https://sparkprep-ai.legenddaryslifecheatcodes-77e.workers.dev/")
-DAILY_NEURONS = 9500                    # Cloudflare's free amount is 10,000 a day, reset at midnight UTC
+DAILY_NEURONS = 9500                    # Cloudflare's free amount is 10,000 a day. Its docs say it resets at
+                                        # 00:00 UTC; on 2026-12-27 it stayed used up past 01:05 UTC, so promise no time
 NEURONS_PER_MEGAPIXEL = 104.2           # the painter's price
 TICKET_SECONDS = 60
 IMAGE_MAX_SIDE = 2048
@@ -40,13 +40,6 @@ class FreeAIError(Exception):
 
 def on() -> bool:
     return bool(HELPER_URL)
-
-
-def starts_again() -> str:
-    """When the free amount resets, in the owner's time zone: '4 PM Pacific'."""
-    midnight = (datetime.now(timezone.utc) + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
-    t = midnight.astimezone(ZoneInfo("America/Los_Angeles"))
-    return f"{t.hour % 12 or 12} {'PM' if t.hour >= 12 else 'AM'} Pacific"
 
 
 def _today() -> str:

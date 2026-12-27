@@ -5191,7 +5191,7 @@ def _ai_unavailable(problem=None) -> HTTPException:
     if getattr(problem, "refused", False):
         return HTTPException(422, "The AI couldn't paint that description. Try saying it with different words. No credits were used.")
     if getattr(problem, "used_up", False):
-        return HTTPException(503, f"The AI has done all it can for today. It starts again at {free_ai.starts_again()}. No credits were used.")
+        return HTTPException(503, "The AI has done all it can for now. It will be back within a day, so please try again later. No credits were used.")
     return HTTPException(503, "The AI is busy right now. Please try again in a minute. No credits were used.")
 
 

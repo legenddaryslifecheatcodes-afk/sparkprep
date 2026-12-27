@@ -105,7 +105,7 @@ def test_a_messy_answer_is_asked_for_once_more(client, helper):
 
 
 @pytest.mark.parametrize("answer,status,words", [
-    ((429, {"error": "daily_limit"}), 503, "Pacific"),
+    ((429, {"error": "daily_limit"}), 503, "within a day"),
     ((503, {"error": "busy"}), 503, "try again"),
     ((422, {"error": "refused"}), 422, "different words"),
     ({"image": "bm90IGEgcGljdHVyZQ=="}, 503, "try again"),
@@ -124,7 +124,7 @@ def test_stops_before_the_free_amount_runs_out(client, helper):
     answers[:] = [{"image": jpeg(64, 64)}]
     asyncio.run(server.db.free_ai_days.insert_one({"day": free_ai._today(), "neurons": free_ai.DAILY_NEURONS - 100}))
     r = client.post("/api/ai/cover-art", json={"prompt": "x"}, headers=login(client))
-    assert r.status_code == 503 and "for today" in r.json()["detail"] and not jobs
+    assert r.status_code == 503 and "within a day" in r.json()["detail"] and not jobs
 
 
 def test_a_ticket_works_once_and_only_a_real_one_works(client, helper):
@@ -153,7 +153,7 @@ def test_chat_leaves_room_for_the_cover_designer(client, helper):
     import assistant
     asyncio.run(server.db.free_ai_days.insert_one({"day": free_ai._today(), "neurons": assistant.FREE_SHARE}))
     r = client.post("/api/assistant", json={"messages": [{"role": "user", "text": "hi"}]})
-    assert r.status_code == 503 and "Pacific" in r.json()["detail"] and not helper[0]
+    assert r.status_code == 503 and "within a day" in r.json()["detail"] and not helper[0]
 
 
 def test_the_picture_matches_the_cover_shape():
