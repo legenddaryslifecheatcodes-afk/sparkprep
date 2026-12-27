@@ -174,7 +174,7 @@ def build_router(*, client_ip, get_prices, spine, db=None) -> APIRouter:
             except free_ai.FreeAIError as e:
                 log.warning("assistant: free AI: %s", e)
                 if not key and e.used_up:
-                    raise HTTPException(503, f"I've answered all I can for today. I'm back at {free_ai.starts_again()}. "
+                    raise HTTPException(503, "I've answered all I can for now. I'll be back within a day. "
                                              "Until then, the Help page has the common answers, or email "
                                              "support@legenddary.com.")
                 if not key:

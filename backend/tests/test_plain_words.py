@@ -40,6 +40,7 @@ def test_trouble_is_sorted_by_whose_problem_it_is():
     say = pw.explain_trouble
     assert say("AI cover designer", 503, "The AI isn't on")["whose"] == pw.SITE
     assert say("AI cover art", 503, "The AI has done all it can for today. It starts again at 4 PM")["whose"] == pw.LOOK
+    assert say("AI cover art", 503, "The AI has done all it can for now. It will be back within a day")["whose"] == pw.LOOK
     assert say("Payment", 500, "Stripe error")["whose"] == pw.SITE and "sale" in say("Payment", 500)["what"]
     assert say("Log in", 401, "Invalid email or password")["title"] == "Wrong email or password"
     assert say("AI cover designer", 402, "Out of credits")["whose"] == pw.NORMAL

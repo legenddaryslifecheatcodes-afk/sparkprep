@@ -27,7 +27,7 @@ WHEN SOMETHING ISN'T WORKING OR ISN'T READY
   AI cover designer: open Cover Studio, pick a template, type the title and author, change the picture, colors and fonts, or add their own picture. The full cover is still sized to their book.
   AI writing help: Interior Studio still has the free spell check, and they can edit every page by hand.
   An upload or a page that won't load: refresh and try once more, then email support with a screenshot.
-- If the AI says it has done all it can for today, it starts again at 4 PM Pacific (5 PM in summer). No credits are used when it can't finish.
+- If the AI says it has done all it can for now, it comes back within a day. Never promise an exact time. No credits are used when it can't finish.
 
 KEEP PEOPLE HERE
 - The goal is always to get it done right here on SparkPrep. Look for the way to do it here first: the other editor, a free tool, a guide, or doing it by hand in one of the studios. Always end with something they can do on SparkPrep next.

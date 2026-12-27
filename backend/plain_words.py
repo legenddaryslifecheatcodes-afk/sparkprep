@@ -66,7 +66,7 @@ def explain_trouble(where: str, status: int, message: str = "", kinds=()) -> dic
 
     # ---- the server answered with a problem ----
     if ai and status in (502, 503):
-        if "done all it can for today" in low:
+        if "done all it can for" in low:
             return _say("The free AI used up its share for the day",
                         f"Someone was trying to {doing}, but the AI had already done all it can for one day. "
                         "The site told them when it starts again.",
