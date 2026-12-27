@@ -53,13 +53,14 @@ def _sample_pdf_bytes():
 
 
 class TestAIBlurbTierGate:
+    # Owner, 2026-12-27: the AI Blurb Writer and AI Cover are open to free accounts on AI credits
+    # (tests/test_editor_ai_free_credits.py checks the credits). Here: a free account is no longer turned away.
     @pytest.mark.asyncio
-    async def test_free_tier_blocked(self, client):
+    async def test_free_tier_not_locked_out(self, client):
         async with client as c:
             uid, headers = await _register(c, "blurb_free@example.com")
             r = await c.post("/ai/blurb", headers=headers, json={"title": "Test"})
-            assert r.status_code == 402
-            assert "Author plan" in r.json()["detail"]
+            assert not (r.status_code == 402 and "Author plan" in str(r.json().get("detail")))
 
     @pytest.mark.asyncio
     async def test_paid_tier_passes_gate_reaches_key_check(self, client):
@@ -75,7 +76,7 @@ class TestAIBlurbTierGate:
 
 class TestAICoverTierGate:
     @pytest.mark.asyncio
-    async def test_free_tier_blocked(self, client):
+    async def test_free_tier_not_locked_out(self, client):
         async with client as c:
             uid, headers = await _register(c, "cover_free@example.com")
             r = await c.post("/projects", headers=headers, json={
@@ -84,8 +85,7 @@ class TestAICoverTierGate:
             })
             pid = r.json()["id"]
             r = await c.post(f"/projects/{pid}/ai-cover", headers=headers, json={"prompt": "a lighthouse"})
-            assert r.status_code == 402
-            assert "Author plan" in r.json()["detail"]
+            assert not (r.status_code == 402 and "Author plan" in str(r.json().get("detail")))
 
 
 class TestAdvancedInteriorPricing:

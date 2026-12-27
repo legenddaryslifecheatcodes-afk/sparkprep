@@ -26,6 +26,7 @@ POOLS = ("cover", "writing")
 FEATURES = {   # feature name used by the endpoints -> (pool, fixed cost or None when it depends on size)
     "AI Cover Designer": ("cover", 5),
     "AI Cover Art": ("cover", 25),
+    "AI Blurb Writer": ("cover", 5),     # owner, 2026-12-27: free accounts too; one text answer, like a cover plan
     "AI Writing Help": ("writing", None),
 }
 POOL_NAMES = {"cover": "cover editor", "writing": "book editor"}
