@@ -5144,7 +5144,7 @@ async def _charge_ai(gate: dict, chars: int = 0):
 async def ai_credit_balance(request: Request):
     """What the editors show: credits left in each pool. Works signed out too (then: sign up for free credits)."""
     costs = {"cover_plan": ai_credits.FEATURES["AI Cover Designer"][1], "cover_art": ai_credits.FEATURES["AI Cover Art"][1],
-             "writing_per_1000_chars": 1}
+             "blurb": ai_credits.FEATURES["AI Blurb Writer"][1], "writing_per_1000_chars": 1}
     offer = {"free_welcome": ai_credits.FREE_WELCOME, "free_monthly": ai_credits.FREE_MONTHLY,
              "member_monthly": ai_credits.MEMBER_MONTHLY,
              "member_price_cents": book_pass.config.PLANS[book_pass.config.MEMBERSHIP_PLAN]["price_cents"]}

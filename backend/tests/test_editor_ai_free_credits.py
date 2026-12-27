@@ -117,3 +117,7 @@ def test_a_failed_ai_call_costs_nothing(client, monkeypatch):
     r = client.post("/api/ai/blurb", json={"title": "The Long Print"}, headers=hdr)
     assert r.status_code == 503 and "No credits were used" in r.json()["detail"]
     assert _left(client, hdr) == 60
+
+
+def test_credit_costs_list_the_blurb(client):
+    assert client.get("/api/ai/credits").json()["costs"]["blurb"] == 5
