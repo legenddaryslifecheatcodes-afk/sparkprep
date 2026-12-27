@@ -4306,11 +4306,9 @@ ANTHROPIC_BLURB_MODEL = os.environ.get("ANTHROPIC_BLURB_MODEL", "claude-sonnet-4
 
 @api_router.post("/ai/blurb")
 async def generate_blurb(payload: BlurbIn, user: dict = Depends(get_current_user)):
-    # Matches the pricing page, which lists "AI Blurb Writer" as an Author-plan-and-up
-    # feature (not included in Free) -- same gate shape as /projects/{id}/ai-cover below.
-    billing_user = await get_billing_user(user)
-    if billing_user.get("tier", "free") == "free":
-        raise HTTPException(402, _paid_msg("AI Blurb Writer requires the Author plan or higher.", "AI Blurb Writer"))
+    # Owner, 2026-12-27: free for every account on AI credits, like the Cover Studio's AI designer (same pool,
+    # "cover"). A customer with a book stays unlimited; running out asks the author to join (see _require_ai_access).
+    gate = await _require_ai_access(user, "AI Blurb Writer")
 
     brief = [f"Title: {payload.title}"]
     if payload.genre:
@@ -4334,9 +4332,11 @@ async def generate_blurb(payload: BlurbIn, user: dict = Depends(get_current_user
     )
 
     parsed = await _ai_json(prompt, max_tokens=1500, who="the AI blurb writer")
+    credits_left = await _charge_ai(gate)
     return {
         "tagline": parsed.get("tagline", ""),
         "variations": parsed.get("variations", []),
+        "credits_left": credits_left,
     }
 
 
@@ -5041,9 +5041,12 @@ async def ai_generate_cover(project_id: str, payload: AICoverIn, user: dict = De
     if not p:
         raise HTTPException(404, "Project not found")
 
-    billing_user = await get_billing_user(user)
-    if billing_user.get("tier", "free") == "free" and p.get("promo_access") != "full_access":
-        raise HTTPException(402, _paid_msg("AI Cover Generation requires the Author plan or higher.", "AI Cover Generation"))
+    # Owner, 2026-12-27: free for every account on AI credits (same "cover" pool and price as the Cover Studio's
+    # AI artwork). A book with full promo access, and a customer with a book, stay unlimited as before.
+    if p.get("promo_access") == "full_access":
+        gate = {"feature": "AI Cover Art", "unlimited": True}
+    else:
+        gate = await _require_ai_access(user, "AI Cover Art")
 
     prompt = build_cover_prompt(payload.prompt, p.get("name"), payload.genre, payload.slot == "full_wrap")
     wrap_w, wrap_h = _target_pixels_for_slot(p, "full_wrap")
@@ -5065,7 +5068,11 @@ async def ai_generate_cover(project_id: str, payload: AICoverIn, user: dict = De
         extra_meta={"ai_generated": True, "ai_prompt": payload.prompt[:500]},
     )
     await _replace_slot(project_id, p, payload.slot, metadata, compliance)
-    return await _present_upload(p, user, {"slot": payload.slot, "file_metadata": metadata, "compliance": compliance})
+    credits_left = await _charge_ai(gate)
+    out = await _present_upload(p, user, {"slot": payload.slot, "file_metadata": metadata, "compliance": compliance})
+    if isinstance(out, dict):
+        out["credits_left"] = credits_left
+    return out
 
 
 # ---- Cover Studio AI ----
