@@ -960,11 +960,6 @@ async def guest_start(request: Request, response: Response):
     }
     result = await db.users.insert_one(doc)
     uid = str(result.inserted_id)
-    if payload.invite:
-        try:
-            await referrals.attach(db, uid, payload.invite)
-        except Exception as e:  # noqa: BLE001 - a referral hiccup must never stop a sign-up
-            logger.warning("referral attach failed: %r", e)
     token = create_access_token(uid, email)
     set_auth_cookie(response, token)
     doc.pop("password_hash")
