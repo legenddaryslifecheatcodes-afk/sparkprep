@@ -90,6 +90,7 @@ import site_insights
 import board_feed
 import work_line
 import ai_credits
+import referrals
 from cover_template_engine import COVER_TEMPLATES, render_cover_template, list_cover_templates
 
 def _memory_matches(doc, filter=None):
@@ -664,6 +665,7 @@ class RegisterIn(BaseModel):
     email: EmailStr
     password: str = Field(min_length=8)
     name: Optional[str] = None
+    invite: Optional[str] = Field(None, max_length=32)   # referral code from /register?invite=...
 
 class LoginIn(BaseModel):
     email: EmailStr
@@ -768,6 +770,11 @@ async def register(payload: RegisterIn, response: Response):
     }
     result = await db.users.insert_one(doc)
     uid = str(result.inserted_id)
+    if payload.invite:
+        try:
+            await referrals.attach(db, uid, payload.invite)
+        except Exception as e:  # noqa: BLE001 - a referral hiccup must never stop a sign-up
+            logger.warning("referral attach failed: %r", e)
     token = create_access_token(uid, email)
     set_auth_cookie(response, token)
     doc.pop("password_hash")
@@ -953,6 +960,11 @@ async def guest_start(request: Request, response: Response):
     }
     result = await db.users.insert_one(doc)
     uid = str(result.inserted_id)
+    if payload.invite:
+        try:
+            await referrals.attach(db, uid, payload.invite)
+        except Exception as e:  # noqa: BLE001 - a referral hiccup must never stop a sign-up
+            logger.warning("referral attach failed: %r", e)
     token = create_access_token(uid, email)
     set_auth_cookie(response, token)
     doc.pop("password_hash")
@@ -5134,10 +5146,15 @@ async def _charge_ai(gate: dict, chars: int = 0):
         return None
     _, cost = ai_credits.cost_of(gate["feature"], chars)
     try:
-        return (await ai_credits.spend(db, gate["billing_id"], gate["pool"], cost, member=gate["member"]))["left"]
+        left = (await ai_credits.spend(db, gate["billing_id"], gate["pool"], cost, member=gate["member"]))["left"]
     except Exception as e:  # noqa: BLE001 - a counting hiccup must never lose the customer's finished result
         logger.warning("AI credit charge failed: %r", e)
         return None
+    try:  # referral credits: the first AI use that worked pays the author who invited this account
+        await referrals.reward_if_due(db, gate["billing_id"])
+    except Exception as e:  # noqa: BLE001
+        logger.warning("referral reward failed: %r", e)
+    return left
 
 
 @api_router.get("/ai/credits")
@@ -6925,6 +6942,7 @@ async def _public_prices() -> dict:
 api_router.include_router(assistant.build_router(client_ip=_client_ip, get_prices=_public_prices, spine=spine_calc, db=db))
 # The free AI helper collects its jobs here with a one-time ticket (free_ai.py).
 api_router.include_router(free_ai.build_router())
+api_router.include_router(referrals.build_router(db=db, get_current_user=get_current_user))
 
 
 def _use_ai_key(key: str):

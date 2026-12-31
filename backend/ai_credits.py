@@ -61,8 +61,10 @@ def _left_from(doc: dict, member: bool, now=None) -> dict:
     monthly = MEMBER_MONTHLY if member else FREE_MONTHLY
     welcome_left = 0 if member else max(0, FREE_WELCOME - int(doc.get("welcome_used", 0)))
     month_left = max(0, monthly - month_used)
-    return {"left": welcome_left + month_left, "welcome_left": welcome_left, "month_left": month_left,
-            "monthly": monthly}
+    # Referral credits (owner, 2026-12-31): earned by inviting authors, never expire, kept by members too.
+    bonus_left = max(0, int(doc.get("bonus", 0)) - int(doc.get("bonus_used", 0)))
+    return {"left": welcome_left + month_left + bonus_left, "welcome_left": welcome_left, "month_left": month_left,
+            "bonus_left": bonus_left, "monthly": monthly}
 
 
 async def balance(db, user_id: str, pool: str, *, member: bool, now=None) -> dict:
@@ -70,21 +72,37 @@ async def balance(db, user_id: str, pool: str, *, member: bool, now=None) -> dic
 
 
 async def spend(db, user_id: str, pool: str, amount: int, *, member: bool, now=None) -> dict:
-    """Takes `amount` credits (welcome gift first, then this month's). Never goes below zero."""
+    """Takes `amount` credits (welcome gift first, then this month's, then referral credits, which never expire).
+    Never goes below zero."""
     doc = await _doc(db, user_id, pool)
     this = period(now)
     state = _left_from(doc, member, now)
     take_welcome = min(state["welcome_left"], amount)
     take_month = min(state["month_left"], amount - take_welcome)
+    take_bonus = min(state["bonus_left"], amount - take_welcome - take_month)
     month_used = (int(doc.get("month_used", 0)) if doc.get("period") == this else 0) + take_month
     fields = {"period": this, "month_used": month_used,
               "welcome_used": int(doc.get("welcome_used", 0)) + take_welcome,
               "updated_at": (now or datetime.now(timezone.utc)).isoformat()}
+    if take_bonus:
+        fields["bonus_used"] = int(doc.get("bonus_used", 0)) + take_bonus
     if doc:
         await db.ai_credits.update_one({"user_id": user_id, "pool": pool}, {"$set": fields})
     else:
         await db.ai_credits.insert_one({"user_id": user_id, "pool": pool, **fields})
     return _left_from({**doc, **fields}, member, now)
+
+
+async def grant_bonus(db, user_id: str, pool: str, amount: int, now=None) -> None:
+    """Adds referral credits to one pool. They never expire and are spent after the free and monthly ones."""
+    doc = await _doc(db, user_id, pool)
+    fields = {"bonus": int(doc.get("bonus", 0)) + int(amount),
+              "updated_at": (now or datetime.now(timezone.utc)).isoformat()}
+    if doc:
+        await db.ai_credits.update_one({"user_id": user_id, "pool": pool}, {"$set": fields})
+    else:
+        await db.ai_credits.insert_one({"user_id": user_id, "pool": pool, "period": period(now), "month_used": 0,
+                                        "welcome_used": 0, **fields})
 
 
 def out_of_credits_message(pool: str, *, member: bool, join_price: str) -> str:

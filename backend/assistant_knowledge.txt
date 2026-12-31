@@ -69,6 +69,7 @@ MEMBERSHIP
 AI HELPERS AND CREDITS
 - AI cover designer (the AI tab in Cover Studio, needs a free account): type the title and what the book is about, and it plans the whole cover, writes the back-cover words and paints the artwork across the back, spine and front. Everything stays editable. 5 cover credits for a plan, 25 for artwork. AI writing help: about 1 credit a page. Credits are only used when it works.
 - A free account gets 50 cover and 50 writing credits to start, then 10 of each a month. Members get 500 of each a month. With a book in progress there is no credit limit. Unused monthly credits don't carry over.
+- Invite authors, earn AI credits: every account has its own invite link on the Account page (/account). When an author signs up free with that link and uses an AI helper for the first time, the person who invited them gets 25 cover credits and 25 writing credits. These credits never expire and are used after the free and monthly ones. Up to 10 invited authors a month count.
 - AI writing help only suggests. The author accepts or skips each change.
 
 PRIVACY (/privacy/)
